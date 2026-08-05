@@ -223,7 +223,9 @@
                 }
             }, [isDarkMode]);
 
-            // 個人 FIRE 系統狀態變數
+            // ==========================================
+            // 1. 個人 FIRE 系統狀態變數
+            // ==========================================
             const [targetMonthlyIncome, setTargetMonthlyIncome] = useLocalStorage('fire_target_income_v5', 20000); 
             const [withdrawalRate, setWithdrawalRate] = useLocalStorage('fire_withdrawal_rate_v5', 5.5);
             
@@ -255,14 +257,14 @@
                 { id: '37', date: '2026-07-02', amount: 324533 }
             ]);
             const [rebalanceTickers, setRebalanceTickers] = useLocalStorage('fire_rebalance_tickers_v1', [
-                { symbol: 'AVDV', targetPct: 13.5, currentVal: 5856 },
-                { symbol: 'AVUV', targetPct: 16.5, currentVal: 7025 },
-                { symbol: 'IMOM', targetPct: 18.0, currentVal: 7242 },
-                { symbol: 'IVAL', targetPct: 13.5, currentVal: 6056 },
-                { symbol: 'QMOM', targetPct: 22.0, currentVal: 9016 },
-                { symbol: 'QVAL', targetPct: 16.5, currentVal: 7347 }
+                { symbol: 'AVDV', targetPct: 13.5, currentVal: 4720 },
+                { symbol: 'AVUV', targetPct: 16.5, currentVal: 6295 },
+                { symbol: 'IMOM', targetPct: 18.0, currentVal: 6374 },
+                { symbol: 'IVAL', targetPct: 13.5, currentVal: 4717 },
+                { symbol: 'QMOM', targetPct: 22.0, currentVal: 7832 },
+                { symbol: 'QVAL', targetPct: 16.5, currentVal: 6011 }
             ]);
-            const [rawNewMoney, setRawNewMoney] = useLocalStorage('fire_rebalance_money_v1', 5400);
+            const [rawNewMoney, setRawNewMoney] = useLocalStorage('fire_rebalance_money_v1', 5644);
 
             const latestMarketValue = useMemo(() => {
                 const positiveRecords = xirrRecords
@@ -331,7 +333,9 @@
             const [annualReturn, setAnnualReturn] = useLocalStorage('fire_return_v3', 10);
             const [inflationRate, setInflationRate] = useLocalStorage('fire_inflation_v3', 2.5);
 
-            // 客製化 FIRE 系統狀態變數
+            // ==========================================
+            // 2. 客製化 FIRE 系統狀態變數 (為他人計算)
+            // ==========================================
             const [othersTargetMonthlyIncome, setOthersTargetMonthlyIncome] = useLocalStorage('fire_others_target_v1', 20000);
             const [othersWithdrawalRate, setOthersWithdrawalRate] = useLocalStorage('fire_others_wr_v1', 4.0);
             const [othersBirthDate, setOthersBirthDate] = useLocalStorage('fire_others_dob_v1', '1990-01-01');
@@ -425,7 +429,6 @@
                 })));
             }, [isDarkMode]);
 
-            // 圖表數據計算
             const chartDataPersonal = useMemo(() => {
                 let balance = num(latestMarketValue);
                 let realBalance = num(latestMarketValue);
@@ -540,13 +543,14 @@
                     let ageM = totalM % 12;
                     let ageFloat = totalM / 12;
 
+                    // 處理香港長者福利聯動
                     let allowance = 0;
                     if (ageY >= 65 && othersEnableOALA) {
-                        allowance = 4345; 
+                        allowance = 4345; // 長生津
                     } else if (ageY >= 70 && !othersEnableOALA) {
-                        allowance = 1675; 
+                        allowance = 1675; // 生果金預設
                     } else if (ageY >= 70 && othersEnableOALA) {
-                        allowance = 4345; 
+                        allowance = 4345; // 已領長生津者繼續領
                     }
 
                     let dynamicMonthlyNeed = Math.max(0, num(othersTargetMonthlyIncome) - allowance);
@@ -1060,14 +1064,13 @@
             const [ocrProgress, setOcrProgress] = useState('');
             const fileInputRef = useRef(null);
 
-            // 圖像預處理：放大 2.5 倍並提升邊緣對比，優化手機黑夜模式微小字體及小數點
             const preprocessImage = (file) => {
                 return new Promise((resolve, reject) => {
                     const img = new Image();
                     img.onload = () => {
                         const canvas = document.createElement('canvas');
                         const ctx = canvas.getContext('2d');
-                        const scale = 2.5;
+                        const scale = 2.5; 
                         canvas.width = img.width * scale;
                         canvas.height = img.height * scale;
                         ctx.imageSmoothingEnabled = true;
@@ -1090,79 +1093,79 @@
                 });
             };
 
-            const parseValueWithSuffix = (valStr, suffixStr) => {
-                if (!valStr) return NaN;
-                let cleanStr = valStr.trim();
-                if (/^[Ss]\./.test(cleanStr) || /^[Ss]\d/.test(cleanStr)) {
-                    cleanStr = '5' + cleanStr.slice(1);
-                }
-                
-                const hasDecimal = cleanStr.includes('.');
-                let val = parseFloat(cleanStr.replace(/,/g, ''));
-                if (isNaN(val)) return NaN;
-                
-                const suffix = (suffixStr || '').toUpperCase();
-                if (suffix === 'K') {
-                    if (!hasDecimal && val >= 100) {
-                        // 當 OCR 把 5.40K 的小數點漏掉成 540K 時，修正為 5.40 * 1000 = 5400
-                        val = val / 100;
-                    }
-                    val *= 1000;
-                } else if (suffix === 'M') {
-                    val *= 1000000;
-                } else if (suffix === 'B') {
-                    val *= 1000000000;
-                } else {
-                    if (val > 0 && val < 100) {
-                        val *= 1000;
-                    }
-                }
-                return Math.round(val);
-            };
-
             const handleFileUpload = async (e) => {
                 const file = e.target.files[0];
                 if (!file) return;
-                setIsOcrProcessing(true); 
-                setOcrProgress('強化圖像清晰度...');
+                setIsOcrProcessing(true); setOcrProgress('強化圖像清晰度...');
                 try {
                     if (!window.Tesseract) throw new Error("OCR not loaded");
-                    
                     const processedCanvas = await preprocessImage(file);
                     setOcrProgress('啟動視覺引擎識別...');
-
-                    const { data: { text } } = await window.Tesseract.recognize(processedCanvas, 'eng+chi_tra', { 
-                        logger: m => { if (m.status === 'recognizing text') setOcrProgress(`分析截圖中... ${Math.round(m.progress * 100)}%`); } 
-                    });
+                    
+                    const { data: { text } } = await window.Tesseract.recognize(processedCanvas, 'eng+chi_tra', { logger: m => { if (m.status === 'recognizing text') setOcrProgress(`分析截圖中... ${Math.round(m.progress * 100)}%`); } });
                     
                     setOcrProgress('資料匹配中...');
                     let parsedNewMoney = rawNewMoney;
-                    
-                    const cashMatch = text.match(/(?:總計現金|總\s*計\s*現\s*金|HKD\s*現金|現金餘額|Total\s*Cash|Cash)[^\d\n\r]*?([Ss\d,]+(?:\.\d+)?)\s*([KkMmBb])?/i) 
-                                   || text.match(/(?:現金)[^\d\n\r]*?([Ss\d,]+(?:\.\d+)?)\s*([KkMmBb])?/i);
-                                   
-                    if (cashMatch) { 
-                        const cashVal = parseValueWithSuffix(cashMatch[1], cashMatch[2]);
-                        if (!isNaN(cashVal) && cashVal > 0) parsedNewMoney = cashVal; 
-                    }
-
                     const newTickers = [...tickers];
-                    newTickers.forEach((t, idx) => {
-                        const tickerRegex = new RegExp(t.symbol + '[^\\d\\n\\r]*?([Ss\\d,]+(?:\\.\\d+)?)\\s*([KkMmBb])?', 'i');
-                        const tMatch = text.match(tickerRegex);
-                        if (tMatch) { 
-                            const val = parseValueWithSuffix(tMatch[1], tMatch[2]);
-                            if (!isNaN(val)) newTickers[idx].currentVal = val; 
-                        }
-                    });
                     
-                    setTickers(newTickers); 
+                    const lines = text.split(/[\r\n]+/);
+                    
+                    for (let line of lines) {
+                        // 1. 現金解析 (完美運作版，保留)
+                        if ((line.includes('現金') || line.includes('總計') || line.includes('Cash')) && !line.includes('USD')) {
+                            let cashStr = line.replace(/.*(現金|Cash|總計)/i, '').trim();
+                            cashStr = cashStr.replace(/S/gi, '5');
+                            cashStr = cashStr.replace(/O/gi, '0');
+                            
+                            let match = cashStr.match(/([\d,\.]+)\s*([KkMm]?)/);
+                            if (match) {
+                                let numStr = match[1].replace(/,/g, '');
+                                let val = parseFloat(numStr);
+                                let suffix = (match[2] || '').toUpperCase();
+                                
+                                if (!numStr.includes('.') && val >= 100) {
+                                    val = val / 100;
+                                }
+                                
+                                if (suffix === 'K') val *= 1000;
+                                if (suffix === 'M') val *= 1000000;
+                                
+                                if (!isNaN(val) && val > 0) {
+                                    parsedNewMoney = Math.round(val);
+                                }
+                            }
+                        }
+                        
+                        // 2. 股票市值解析 (無敵數值門檻過濾版)
+                        newTickers.forEach((t, idx) => {
+                            if (line.includes(t.symbol)) {
+                                let afterTicker = line.substring(line.indexOf(t.symbol) + t.symbol.length);
+                                // 提取所有可能的數字群組 (包含逗號與小數點)
+                                let numberMatches = afterTicker.match(/[\d,]+(?:\.\d+)?/g);
+                                if (numberMatches) {
+                                    for (let str of numberMatches) {
+                                        if (str === ',' || str === '.') continue;
+                                        let val = parseFloat(str.replace(/,/g, ''));
+                                        // 過濾掉交易所名稱誤認成的零星數字 (例如 NA5DAQ 會被提取出 5)
+                                        // 市值必定大於 100，利用此門檻精準鎖定真正的持倉金額
+                                        if (!isNaN(val) && val > 100) {
+                                            newTickers[idx].currentVal = val;
+                                            break; // 抓到第一個符合大數字的即為市值，停止往後抓成本價
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    
+                    setTickers(newTickers);
                     setRawNewMoney(parsedNewMoney);
                     setOcrProgress('讀取並填寫完成！');
                 } catch (error) { 
+                    console.error(error);
                     setOcrProgress('影像無法辨識，請手動輸入'); 
                 }
-                setTimeout(() => setIsOcrProcessing(false), 2000);
+                setTimeout(() => setIsOcrProcessing(false), 2500);
                 if(fileInputRef.current) fileInputRef.current.value = '';
             };
 
