@@ -133,6 +133,304 @@
             return SALARY_SCALE.find(item => item.pt === nextPt) || null;
         };
 
+        const LOAN_CONFIG = {
+            initMain: 630513,        // 2025/11/13 $530,513 + 2026/02/08 $100,000
+            initOldDebt: 60000,      // 2025/11/13 之前借的 $60,000
+            initSuccessFee: 240000,  // 12 期 × $20,000 成功費
+            regPmt: 20208.62,
+            annualRate: 0.14,
+            successPmt: 20000
+        };
+
+        const LOAN_PAYMENT_TYPES = [
+            { value: 'regular', label: '常規供款' },
+            { value: 'deferral_skip', label: '延期跳期息 (+1期)' },
+            { value: 'late_fee', label: '額外逾期息' },
+            { value: 'old_debt', label: '舊債還款' },
+            { value: 'extra_principal', label: '額外還本 (縮期)' },
+            { value: 'success_fee', label: '成功費收款' }
+        ];
+
+        const DEFAULT_LOAN_PAYMENTS = [
+            { id: 'lp_1',  date: '2025-11-29', amount: 20209, type: 'regular',       note: '第 1 期 (1/39)' },
+            { id: 'lp_2',  date: '2026-01-02', amount: 20209, type: 'regular',       note: '第 2 期 (2/39)' },
+            { id: 'lp_3',  date: '2026-01-30', amount: 20209, type: 'regular',       note: '第 3 期 (3/39)' },
+            { id: 'lp_4',  date: '2026-03-01', amount: 20209, type: 'regular',       note: '第 4 期 (4/39)' },
+            { id: 'lp_5',  date: '2026-04-01', amount: 20209, type: 'regular',       note: '第 5 期 (5/39)' },
+            { id: 'lp_6',  date: '2026-05-04', amount: 20209, type: 'regular',       note: '第 6 期 (6/39)' },
+            { id: 'lp_7',  date: '2026-06-01', amount: 20209, type: 'regular',       note: '第 7 期 (7/39)' },
+            { id: 'lp_8',  date: '2026-06-30', amount: 20209, type: 'regular',       note: '第 8 期 (8/39)' },
+            { id: 'lp_9',  date: '2026-08-04', amount: 20209, type: 'regular',       note: '第 9 期 (9/39)' },
+            { id: 'lp_10', date: '2026-09-08', amount: 20209, type: 'regular',       note: '第 10 期 (10/39)' },
+            { id: 'lp_11', date: '2026-09-08', amount: 2000,  type: 'late_fee',      note: '9月額外收款（如屬舊債可改類型）' },
+            { id: 'lp_12', date: '2026-10-07', amount: 20209, type: 'regular',       note: '第 11 期 (11/39)' },
+            { id: 'lp_13', date: '2026-10-07', amount: 2000,  type: 'late_fee',      note: '10月額外收款（如屬舊債可改類型）' },
+            { id: 'lp_14', date: '2026-11-15', amount: 2000,  type: 'deferral_skip', note: '11月延期息（跳期順延 +1 期）' },
+            { id: 'lp_15', date: '2026-12-07', amount: 6000,  type: 'regular',       note: '第 12 期部分轉賬' },
+            { id: 'lp_16', date: '2026-12-14', amount: 14209, type: 'regular',       note: '第 12 期補齊尾數' }
+        ];
+
+        const computeLoanState = (payments, deferralMode = 'freeze', currentYear = 2026, currentMonth = 12) => {
+            const { initMain, initOldDebt, initSuccessFee, regPmt, annualRate, successPmt } = LOAN_CONFIG;
+            const monthlyRate = annualRate / 12;
+
+            const validPayments = (Array.isArray(payments) ? payments : [])
+                .filter(p => p && p.date && Number(p.amount) > 0)
+                .map((p, i) => ({ ...p, amount: Number(p.amount), _order: i }))
+                .sort((a, b) => a.date.localeCompare(b.date) || (a._order - b._order));
+
+            const totalCollected = validPayments.reduce((s, p) => s + p.amount, 0);
+            const oldDebtPaid = validPayments.filter(p => p.type === 'old_debt').reduce((s, p) => s + p.amount, 0);
+            const successFeePaid = validPayments.filter(p => p.type === 'success_fee').reduce((s, p) => s + p.amount, 0);
+            const lateFeePaid = validPayments.filter(p => p.type === 'late_fee').reduce((s, p) => s + p.amount, 0);
+            const deferralFeePaid = validPayments.filter(p => p.type === 'deferral_skip').reduce((s, p) => s + p.amount, 0);
+            const extraPrincipalPaid = validPayments.filter(p => p.type === 'extra_principal').reduce((s, p) => s + p.amount, 0);
+
+            const remainingOldDebt = Math.max(0, initOldDebt - oldDebtPaid);
+            const remainingSuccessFee = Math.max(0, initSuccessFee - successFeePaid);
+
+            // 計算當月實收（對應系統當前年月 YYYY-MM）
+            const currentYm = `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+            const currentMonthPayments = validPayments.filter(p => p.date.startsWith(currentYm));
+            const currentMonthCollected = currentMonthPayments.reduce((s, p) => s + p.amount, 0);
+            const currentMonthRegularCollected = currentMonthPayments.filter(p => p.type === 'regular').reduce((s, p) => s + p.amount, 0);
+            const currentMonthDeferred = currentMonthPayments.some(p => p.type === 'deferral_skip');
+
+            const getFutureDate = (baseY, baseM, offset) => {
+                const totalM = (baseY * 12 + (baseM - 1)) + offset;
+                const y = Math.floor(totalM / 12);
+                const m = (totalM % 12) + 1;
+                const lastDay = new Date(y, m, 0).getDate();
+                const day = Math.min(29, lastDay);
+                return `${y}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+            };
+
+            let balance = initMain;
+            const schedule = [];
+            let regPaidCount = 0;
+            let deferralCount = 0;
+            let totalInterestShortfall = 0;
+            let regBucket = 0;
+            let lastBucketDate = '';
+            let lastEventDate = '2025-11-29';
+
+            for (const p of validPayments) {
+                const amt = p.amount;
+                const dt = p.date;
+
+                if (p.type === 'regular') {
+                    regBucket += amt;
+                    lastBucketDate = dt;
+                    lastEventDate = dt;
+                    while (regBucket >= regPmt - 0.5 && balance > 0.01) {
+                        let paidThisPeriod;
+                        if (regBucket < regPmt * 1.5) {
+                            paidThisPeriod = regBucket;
+                            regBucket = 0;
+                        } else {
+                            paidThisPeriod = regPmt;
+                            regBucket -= regPmt;
+                        }
+                        const interest = balance * monthlyRate;
+                        const principal = Math.min(balance, Math.max(0, paidThisPeriod - interest));
+                        balance = Math.max(0, balance - principal);
+                        regPaidCount += 1;
+                        schedule.push({
+                            key: `paid_${schedule.length + 1}`,
+                            periodLabel: `${regPaidCount}`,
+                            date: dt,
+                            type: 'regular',
+                            pmt: paidThisPeriod,
+                            interest,
+                            principal,
+                            balance,
+                            status: 'paid',
+                            note: p.note || `第 ${regPaidCount} 期常規已收`
+                        });
+                    }
+                } else if (p.type === 'deferral_skip') {
+                    lastEventDate = dt;
+                    deferralCount += 1;
+                    const accruedInterest = balance * monthlyRate;
+                    const shortfall = Math.max(0, accruedInterest - amt);
+                    totalInterestShortfall += shortfall;
+                    if (deferralMode === 'capitalize') {
+                        balance = balance + shortfall;
+                    }
+                    schedule.push({
+                        key: `def_${schedule.length + 1}`,
+                        periodLabel: '延期',
+                        date: dt,
+                        type: 'deferral_skip',
+                        pmt: amt,
+                        interest: accruedInterest,
+                        principal: deferralMode === 'capitalize' ? -shortfall : 0,
+                        balance,
+                        status: 'deferred',
+                        note: deferralMode === 'capitalize'
+                            ? `延期月｜欠息 $${Math.round(shortfall).toLocaleString()} 滾入本金`
+                            : `延期月｜凍結本金順延 +1 期（14%月息差 $${Math.round(shortfall).toLocaleString()}）`
+                    });
+                } else if (p.type === 'extra_principal') {
+                    lastEventDate = dt;
+                    const deduct = Math.min(balance, amt);
+                    balance = Math.max(0, balance - deduct);
+                    schedule.push({
+                        key: `ext_${schedule.length + 1}`,
+                        periodLabel: '還本',
+                        date: dt,
+                        type: 'extra_principal',
+                        pmt: amt,
+                        interest: 0,
+                        principal: deduct,
+                        balance,
+                        status: 'extra_paid',
+                        note: p.note || '額外還本（縮短期數）'
+                    });
+                }
+            }
+
+            // 推算未來未還期數的起始基準年月
+            const [lastY, lastM] = lastEventDate.split('-').map(Number);
+            let anchorY = isNaN(lastY) ? currentYear : lastY;
+            let anchorM = isNaN(lastM) ? currentMonth : lastM;
+            let futureOffset = 0;
+
+            let projBalance = balance;
+            let projRegNo = regPaidCount;
+            let partialShortfall = 0;
+
+            // 若有尚未湊滿一期的部分常規轉賬（例如先轉 $6,000）
+            if (regBucket > 0.01 && projBalance > 0.01) {
+                partialShortfall = Math.max(0, regPmt - regBucket);
+                const interest = projBalance * monthlyRate;
+                const principal = Math.min(projBalance, Math.max(0, regPmt - interest));
+                projBalance = Math.max(0, projBalance - principal);
+                projRegNo += 1;
+                schedule.push({
+                    key: `partial_${schedule.length + 1}`,
+                    periodLabel: `${projRegNo}*`,
+                    date: lastBucketDate || getFutureDate(anchorY, anchorM, 0),
+                    type: 'partial',
+                    pmt: regBucket,
+                    expectedPmt: regPmt,
+                    shortfall: partialShortfall,
+                    interest,
+                    principal,
+                    balance: projBalance,
+                    status: 'partial',
+                    note: `部分已付 $${Math.round(regBucket).toLocaleString()}（尚欠 $${partialShortfall.toFixed(2)}）`
+                });
+            }
+
+            // 動態重算剩餘常規供款期數
+            let futureRegCount = 0;
+            let futureRegCash = 0;
+            let guard = 0;
+            let mainPayoffDate = lastEventDate;
+
+            while (projBalance > 1 && guard < 120) {
+                guard += 1;
+                futureOffset += 1;
+                const interest = projBalance * monthlyRate;
+                const payoff = projBalance + interest;
+                let pmtHere;
+                let principal;
+                if (payoff <= regPmt + 500) {
+                    pmtHere = payoff;
+                    principal = projBalance;
+                    projBalance = 0;
+                } else {
+                    pmtHere = regPmt;
+                    principal = Math.max(0, pmtHere - interest);
+                    projBalance = Math.max(0, projBalance - principal);
+                }
+                projRegNo += 1;
+                futureRegCount += 1;
+                futureRegCash += pmtHere;
+                const dt = getFutureDate(anchorY, anchorM, futureOffset);
+                mainPayoffDate = dt;
+                schedule.push({
+                    key: `fut_${schedule.length + 1}`,
+                    periodLabel: `${projRegNo}`,
+                    date: dt,
+                    type: 'future_regular',
+                    pmt: pmtHere,
+                    interest,
+                    principal,
+                    balance: projBalance,
+                    status: 'future',
+                    note: projBalance === 0 ? `預計主貸結清（第 ${projRegNo} 期）` : `預計常規第 ${projRegNo} 期`
+                });
+            }
+
+            // 動態順延剩餘成功費排程（$20,000/月）
+            let remSf = remainingSuccessFee;
+            let sfIdx = 0;
+            let successStartDate = null;
+            let finalPayoffDate = mainPayoffDate;
+
+            while (remSf > 0.01 && sfIdx < 36) {
+                sfIdx += 1;
+                futureOffset += 1;
+                const pmtSf = Math.min(successPmt, remSf);
+                remSf = Math.max(0, remSf - pmtSf);
+                const dt = getFutureDate(anchorY, anchorM, futureOffset);
+                if (!successStartDate) successStartDate = dt;
+                finalPayoffDate = dt;
+                schedule.push({
+                    key: `sf_${schedule.length + 1}`,
+                    periodLabel: `S${sfIdx}`,
+                    date: dt,
+                    type: 'future_success_fee',
+                    pmt: pmtSf,
+                    interest: 0,
+                    principal: 0,
+                    balance: 0,
+                    status: 'success_fee',
+                    note: `成功費第 ${sfIdx} 期`
+                });
+            }
+
+            const totalRemainingAll = partialShortfall + futureRegCash + remainingOldDebt + remainingSuccessFee;
+            const totalExpectedReturn = totalCollected + totalRemainingAll;
+            const expectedProfit = totalExpectedReturn - (initMain + initOldDebt);
+            const expectedMonthlyLoanInflow = balance > 1 ? Math.round(regPmt) : (remainingSuccessFee > 0 ? successPmt : 0);
+
+            return {
+                schedule,
+                summary: {
+                    mainBalance: balance,
+                    oldDebt: remainingOldDebt,
+                    oldDebtPaid,
+                    remainingSuccessFee,
+                    successFeePaid,
+                    totalPrincipal: balance + remainingOldDebt,
+                    collectedSoFar: totalCollected,
+                    totalRemainingAll,
+                    totalExpectedReturn,
+                    expectedProfit,
+                    regPaidCount,
+                    futureRegCount,
+                    totalRegCount: regPaidCount + (regBucket > 0.01 ? 1 : 0) + futureRegCount,
+                    deferralCount,
+                    deferralFeePaid,
+                    lateFeePaid,
+                    extraPrincipalPaid,
+                    totalInterestShortfall,
+                    regBucket,
+                    partialShortfall,
+                    mainPayoffDate,
+                    successStartDate,
+                    finalPayoffDate,
+                    expectedMonthlyLoanInflow,
+                    currentMonthCollected,
+                    currentMonthRegularCollected,
+                    currentMonthDeferred
+                }
+            };
+        };
+
         const Icons = {
             Dashboard: () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>,
             TrendingUp: () => <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>,
@@ -424,56 +722,16 @@
                 return positiveRecords.length > 0 ? Number(positiveRecords[0].amount) : 0;
             }, [xirrRecords]);
             
-            const schedule = useMemo(() => {
-                let balance = 630513;
-                const data = [];
-                // 修正日期溢位漏洞：2025年11月29日起算，遇到2月自動鉗制為28/29日，不會跳至3月1日
-                const getPeriodDate = (monthOffset) => {
-                    const targetYear = 2025 + Math.floor((10 + monthOffset) / 12);
-                    const targetMonth = (10 + monthOffset) % 12; // 0-indexed
-                    const lastDayOfMonth = new Date(targetYear, targetMonth + 1, 0).getDate();
-                    const day = Math.min(29, lastDayOfMonth);
-                    return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-                };
-                // 依系統當前年月自動計算目前期數 (2025-11 為第 1 期，2026-07 為第 9 期，2026-12 為第 14 期)
-                const monthsElapsed = (currentYear - 2025) * 12 + (currentMonth - 11);
-                const currentPeriod = Math.max(1, monthsElapsed + 1);
+            // 動態實收流水帳驅動之債務回收引擎（預載 2025/11–2026/12 全部 14 筆真實轉賬）
+            const [loanPayments, setLoanPayments] = useLocalStorage('fire_loan_payments_v1', DEFAULT_LOAN_PAYMENTS);
+            const [loanDeferralMode, setLoanDeferralMode] = useLocalStorage('fire_loan_deferral_mode_v1', 'freeze');
 
-                for (let i = 1; i <= 39; i++) {
-                    const interest = balance * (0.14 / 12);
-                    const principal = 20208.62 - interest;
-                    balance = Math.max(0, balance - principal);
-                    data.push({
-                        period: i, date: getPeriodDate(i - 1),
-                        pmt: 20208.62, oldDebt: (i >= 9 && i <= 14) ? 10000 : 0, principal, interest, balance,
-                        status: i < currentPeriod ? 'paid' : (i === currentPeriod ? 'current' : 'future')
-                    });
-                }
-                for (let i = 40; i <= 51; i++) {
-                    data.push({ 
-                        period: i, date: getPeriodDate(i - 1),
-                        pmt: 20000, oldDebt: 0, principal: 0, interest: 0, balance: 0, 
-                        status: i < currentPeriod ? 'paid' : (i === currentPeriod ? 'current' : 'success_fee')
-                    });
-                }
-                return data;
-            }, [currentYear, currentMonth]);
-
-            const outstandingLoan = useMemo(() => {
-                const paidData = schedule.filter(r => r.status === 'paid');
-                const unpaidData = schedule.filter(r => r.status !== 'paid');
-                const pmt = 20208.62;
-                const initialOldDebt = 60000; 
-                const successFee = 240000; 
-                const totalExpectedReturn = (pmt * 39) + initialOldDebt + successFee; 
-                const collectedSoFar = paidData.reduce((sum, r) => sum + r.pmt + r.oldDebt, 0);
-                // 修復舊債已還款仍被重複計入本金之漏洞：僅計入尚未收回的舊債餘額
-                const remainingOldDebt = unpaidData.reduce((sum, r) => sum + r.oldDebt, 0);
-                const totalRemainingAll = Math.max(0, totalExpectedReturn - collectedSoFar); 
-                const expectedProfit = totalExpectedReturn - 630513 - initialOldDebt; 
-                const lastPaidMain = paidData.length > 0 ? paidData[paidData.length - 1].balance : 630513;
-                return { mainBalance: lastPaidMain, oldDebt: remainingOldDebt, totalPrincipal: lastPaidMain + remainingOldDebt, totalExpectedReturn, totalRemainingAll, expectedProfit, collectedSoFar };
-            }, [schedule]);
+            const loanState = useMemo(
+                () => computeLoanState(loanPayments, loanDeferralMode, currentYear, currentMonth),
+                [loanPayments, loanDeferralMode, currentYear, currentMonth]
+            );
+            const schedule = loanState.schedule;
+            const outstandingLoan = loanState.summary;
 
             const netWorthExcludeLoan = num(spareCash) + num(latestMarketValue);
             const netWorthIncludeLoan = netWorthExcludeLoan + outstandingLoan.totalPrincipal;
@@ -485,10 +743,9 @@
             }, [currentSalaryPt]);
             const currentBaseSalary = currentSalaryObj.salary;
 
-            // 依當期實際債務狀態計算本月現金流入（確保細項加總 === 總流入）
-            const currentPeriodRow = useMemo(() => schedule.find(r => r.status === 'current') || null, [schedule]);
-            const currentLoanPmt = currentPeriodRow ? Math.round(currentPeriodRow.pmt) : 0;
-            const currentOldDebtPmt = currentPeriodRow ? currentPeriodRow.oldDebt : 0;
+            // 依真實債務餘額池計算預期常規現金流入（不再硬寫死 $10,000 舊債）
+            const currentLoanPmt = outstandingLoan.expectedMonthlyLoanInflow;
+            const currentOldDebtPmt = 0;
             const totalIncome = currentBaseSalary + currentLoanPmt + currentOldDebtPmt;
             const [expenses, setExpenses] = useLocalStorage('fire_expenses_v3', 15000);
             const [mpf, setMpf] = useLocalStorage('fire_mpf_v3', 1500);
@@ -812,7 +1069,14 @@
                                     currentSalaryPt={currentSalaryPt} setCurrentSalaryPt={setCurrentSalaryPt}
                                     availableSavings={availableSavings}
                                 />}
-                                {activeTab === 'loan' && <LoanTab schedule={schedule} outstandingLoan={outstandingLoan} />}
+                                {activeTab === 'loan' && <LoanTab
+                                    schedule={schedule}
+                                    outstandingLoan={outstandingLoan}
+                                    loanPayments={loanPayments}
+                                    setLoanPayments={setLoanPayments}
+                                    loanDeferralMode={loanDeferralMode}
+                                    setLoanDeferralMode={setLoanDeferralMode}
+                                />}
                                 {activeTab === 'calculator' && <CalculatorTab 
                                     isDark={isDarkMode} birthDate={birthDate} setBirthDate={setBirthDate} currentAgeObj={currentAgeObj}
                                     personalMonthlyContrib={personalMonthlyContrib} setPersonalMonthlyContrib={setPersonalMonthlyContrib}
@@ -1888,20 +2152,282 @@
             );
         }
 
-        function LoanTab({ schedule, outstandingLoan }) {
+        function LoanTab({ schedule, outstandingLoan, loanPayments, setLoanPayments, loanDeferralMode, setLoanDeferralMode }) {
+            const [showAddForm, setShowAddForm] = useState(false);
+            const [addDate, setAddDate] = useState(() => new Date().toISOString().split('T')[0]);
+            const [addAmount, setAddAmount] = useState('20209');
+            const [addType, setAddType] = useState('regular');
+            const [addNote, setAddNote] = useState('');
+
+            const handleAddPayment = (e) => {
+                e.preventDefault();
+                if (!addDate || addAmount === '' || Number(addAmount) <= 0) return;
+                setLoanPayments(prev => [
+                    ...prev,
+                    {
+                        id: `lp_${Date.now()}`,
+                        date: addDate,
+                        amount: Number(addAmount),
+                        type: addType,
+                        note: addNote.trim()
+                    }
+                ]);
+                setAddAmount('20209');
+                setAddNote('');
+                setShowAddForm(false);
+            };
+
+            const handleUpdatePayment = (id, field, value) => {
+                setLoanPayments(prev => prev.map(p => p.id === id ? { ...p, [field]: value } : p));
+            };
+
+            const handleDeletePayment = (id) => {
+                setLoanPayments(prev => prev.filter(p => p.id !== id));
+            };
+
+            const handleResetDefaults = () => {
+                if (!window.confirm('確定將實收流水帳重設為 2025/11–2026/12 之 16 筆原始截圖紀錄？')) return;
+                setLoanPayments(DEFAULT_LOAN_PAYMENTS);
+            };
+
+            const sortedPayments = useMemo(() => {
+                return [...loanPayments].sort((a, b) => (b.date || '').localeCompare(a.date || '') || String(b.id).localeCompare(String(a.id)));
+            }, [loanPayments]);
+
+            const badgeForStatus = (status) => {
+                if (status === 'paid') return <span className="px-2 py-0.5 rounded-full bg-sage-100 dark:bg-sage-900/40 text-sage-700 dark:text-sage-400 font-bold">已實收</span>;
+                if (status === 'deferred') return <span className="px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 font-bold">延期月</span>;
+                if (status === 'extra_paid') return <span className="px-2 py-0.5 rounded-full bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-400 font-bold">額外還本</span>;
+                if (status === 'partial') return <span className="px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-400 font-bold">部分已付</span>;
+                if (status === 'success_fee') return <span className="px-2 py-0.5 rounded-full bg-dusty-100 dark:bg-dusty-900/40 text-dusty-700 dark:text-dusty-400 font-bold">成功費</span>;
+                return <span className="px-2 py-0.5 rounded-full bg-stone-200/70 dark:bg-stone-800 text-stone-500">未到期</span>;
+            };
+
             return (
                 <div className="animate-fade-in-up space-y-6 md:space-y-8">
-                    <div><SectionTitle title="債務總覽" subtitle="Debt Overview" /><div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-6"><Card className="border-l-4 border-stone-500 p-4 md:p-6 lg:p-8"><p className="text-xs text-stone-500 mb-1">合約預期總額</p><div className="text-2xl font-bold">${Math.round(outstandingLoan.totalExpectedReturn).toLocaleString()}</div></Card><Card className="border-l-4 border-sage-500 p-4 md:p-6 lg:p-8 bg-sage-50/30 dark:bg-sage-900/10"><p className="text-xs text-sage-600/80 dark:text-sage-500 mb-1">已收回總額</p><div className="text-2xl font-bold text-sage-700 dark:text-sage-400">${Math.round(outstandingLoan.collectedSoFar).toLocaleString()}</div></Card><Card className="border-l-4 border-dusty-500 p-4 md:p-6 lg:p-8 bg-dusty-50/30 dark:bg-dusty-900/10"><p className="text-xs text-dusty-600/80 dark:text-dusty-500 mb-1">合約預期純利</p><div className="text-2xl font-bold text-dusty-700 dark:text-dusty-400">${Math.round(outstandingLoan.expectedProfit).toLocaleString()}</div></Card><Card className="border-l-4 border-clay-500 p-4 md:p-6 lg:p-8 bg-clay-50/30 dark:bg-clay-900/10"><p className="text-xs text-clay-600/80 dark:text-clay-500 mb-1">尚未收回總額</p><div className="text-2xl font-bold text-clay-700 dark:text-clay-400">${Math.round(outstandingLoan.totalRemainingAll).toLocaleString()}</div></Card></div></div>
+                    {/* 頂部標題與延期計息口徑切換 */}
+                    <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+                        <SectionTitle title="債務實收與動態重算" subtitle="Ledger-Driven Loan Amortization" className="mb-0" />
+                        <div className="flex flex-wrap items-center gap-2 bg-stone-200/50 dark:bg-stone-800/50 p-1 rounded-xl w-fit">
+                            <button
+                                onClick={() => setLoanDeferralMode('freeze')}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold smooth-transition ${loanDeferralMode === 'freeze' ? 'bg-white dark:bg-[#121212] text-sage-600 dark:text-sage-400 shadow-sm' : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-200'}`}
+                            >
+                                口徑 A：人情順延 (凍結本金)
+                            </button>
+                            <button
+                                onClick={() => setLoanDeferralMode('capitalize')}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-bold smooth-transition ${loanDeferralMode === 'capitalize' ? 'bg-white dark:bg-[#121212] text-amber-600 dark:text-amber-400 shadow-sm' : 'text-stone-500 hover:text-stone-800 dark:hover:text-stone-200'}`}
+                            >
+                                口徑 B：嚴格 14% 欠息滾本
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* 總覽 4 大 KPI */}
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-5">
+                        <Card className="border-l-4 border-stone-500 p-4 md:p-6">
+                            <p className="text-xs text-stone-500 mb-1">動態預期總回款</p>
+                            <div className="text-2xl font-bold">${Math.round(outstandingLoan.totalExpectedReturn).toLocaleString()}</div>
+                            <p className="text-[10px] text-stone-400 mt-1">借出本金總計 $690,513</p>
+                        </Card>
+                        <Card className="border-l-4 border-sage-500 p-4 md:p-6 bg-sage-50/30 dark:bg-sage-900/10">
+                            <p className="text-xs text-sage-600/80 dark:text-sage-500 mb-1">實收累計總額</p>
+                            <div className="text-2xl font-black text-sage-700 dark:text-sage-400">${Math.round(outstandingLoan.collectedSoFar).toLocaleString()}</div>
+                            <p className="text-[10px] text-stone-500 mt-1">常規已完成 {outstandingLoan.regPaidCount} 期｜延期 {outstandingLoan.deferralCount} 次</p>
+                        </Card>
+                        <Card className="border-l-4 border-dusty-500 p-4 md:p-6 bg-dusty-50/30 dark:bg-dusty-900/10">
+                            <p className="text-xs text-dusty-600/80 dark:text-dusty-500 mb-1">動態預期純利</p>
+                            <div className="text-2xl font-bold text-dusty-700 dark:text-dusty-400">${Math.round(outstandingLoan.expectedProfit).toLocaleString()}</div>
+                            <p className="text-[10px] text-stone-500 mt-1">含逾期／延期息 ${(outstandingLoan.lateFeePaid + outstandingLoan.deferralFeePaid).toLocaleString()}</p>
+                        </Card>
+                        <Card className="border-l-4 border-clay-500 p-4 md:p-6 bg-clay-50/30 dark:bg-clay-900/10">
+                            <p className="text-xs text-clay-600/80 dark:text-clay-500 mb-1">尚未收回總額</p>
+                            <div className="text-2xl font-bold text-clay-700 dark:text-clay-400">${Math.round(outstandingLoan.totalRemainingAll).toLocaleString()}</div>
+                            <p className="text-[10px] text-stone-500 mt-1">預計全清：{outstandingLoan.finalPayoffDate.slice(0, 7)}</p>
+                        </Card>
+                    </div>
+
+                    {/* 三個獨立餘額池（解耦主貸款、舊債、成功費） */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 md:gap-5">
+                        <Card className="p-4 md:p-5 bg-stone-50/60 dark:bg-stone-800/30">
+                            <div className="flex justify-between items-center mb-1">
+                                <span className="text-xs font-bold text-stone-500">主貸款剩餘本金 (起始 $630,513)</span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-stone-200/70 dark:bg-stone-800 text-stone-600 dark:text-stone-300">剩 {outstandingLoan.futureRegCount} 期</span>
+                            </div>
+                            <div className="text-2xl font-black text-stone-900 dark:text-stone-100 mt-1">${Math.round(outstandingLoan.mainBalance).toLocaleString()}</div>
+                            <p className="text-[10px] text-stone-500 mt-1.5">預計主貸結清：<strong className="text-stone-700 dark:text-stone-300">{outstandingLoan.mainPayoffDate.slice(0, 7)}</strong></p>
+                        </Card>
+                        <Card className="p-4 md:p-5 bg-amber-50/30 dark:bg-amber-900/10 border-amber-200/40 dark:border-amber-800/30">
+                            <div className="flex justify-between items-center mb-1">
+                                <span className="text-xs font-bold text-amber-800 dark:text-amber-400">舊債獨立餘額 (起始 $60,000)</span>
+                                <span className="text-[10px] font-bold text-stone-500">已收 ${Math.round(outstandingLoan.oldDebtPaid).toLocaleString()}</span>
+                            </div>
+                            <div className="text-2xl font-black text-amber-700 dark:text-amber-400 mt-1">${Math.round(outstandingLoan.oldDebt).toLocaleString()}</div>
+                            <p className="text-[10px] text-stone-500 mt-1.5">若 9／10 月各 $2,000 屬舊債，於下方改類型即扣減</p>
+                        </Card>
+                        <Card className="p-4 md:p-5 bg-dusty-50/30 dark:bg-dusty-900/10 border-dusty-200/40 dark:border-dusty-800/30">
+                            <div className="flex justify-between items-center mb-1">
+                                <span className="text-xs font-bold text-dusty-700 dark:text-dusty-400">成功費餘額 (起始 $240,000)</span>
+                                <span className="text-[10px] font-bold text-stone-500">已收 ${Math.round(outstandingLoan.successFeePaid).toLocaleString()}</span>
+                            </div>
+                            <div className="text-2xl font-black text-dusty-700 dark:text-dusty-400 mt-1">${Math.round(outstandingLoan.remainingSuccessFee).toLocaleString()}</div>
+                            <p className="text-[10px] text-stone-500 mt-1.5">隨主貸順延：{outstandingLoan.successStartDate ? `${outstandingLoan.successStartDate.slice(0, 7)} 起` : '已清'}</p>
+                        </Card>
+                    </div>
+
+                    {/* 延期利息差額與部分收款透明提示 */}
+                    {outstandingLoan.deferralCount > 0 && (
+                        <div className="bg-amber-50/80 dark:bg-amber-900/20 border border-amber-200/80 dark:border-amber-800/50 rounded-xl px-4 py-3 text-xs text-amber-800 dark:text-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <span>
+                                <strong>⚠️ 延期利息核算：</strong>
+                                累計 {outstandingLoan.deferralCount} 次延期共收延期息 <strong>${outstandingLoan.deferralFeePaid.toLocaleString()}</strong>，對比 14% 年息當月應計息相差 <strong>${Math.round(outstandingLoan.totalInterestShortfall).toLocaleString()}</strong>。
+                                {loanDeferralMode === 'freeze'
+                                    ? '（目前口徑 A：視同豁免該息差、本金凍結順延）'
+                                    : '（目前口徑 B：已將該息差滾入主本金複利重算）'}
+                            </span>
+                        </div>
+                    )}
+                    {outstandingLoan.partialShortfall > 0 && (
+                        <div className="bg-rose-50/80 dark:bg-rose-900/20 border border-rose-200/80 dark:border-rose-800/50 rounded-xl px-4 py-3 text-xs text-rose-800 dark:text-rose-300">
+                            <strong>⏳ 進行中分拆供款：</strong>本期已累計收到 <strong>${Math.round(outstandingLoan.regBucket).toLocaleString()}</strong>，尚欠尾數 <strong>${outstandingLoan.partialShortfall.toFixed(2)}</strong> 即完成該期結算。
+                        </div>
+                    )}
+
+                    {/* 實收流水帳（可直接新增／編輯／切換類型／刪除） */}
+                    <Card className="p-0 overflow-hidden">
+                        <div className="p-4 md:p-6 border-b border-stone-200 dark:border-stone-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-stone-50/50 dark:bg-stone-900/30">
+                            <div>
+                                <h3 className="font-semibold text-stone-800 dark:text-stone-200 text-sm md:text-base">實收還款流水帳 ({loanPayments.length} 筆)</h3>
+                                <p className="text-[10px] md:text-xs text-stone-500 mt-1">支援分拆轉賬自動合併、延期跳期順延及額外還本縮期，修改後全站總權益即時同步</p>
+                            </div>
+                            <div className="flex gap-2 shrink-0">
+                                <button onClick={handleResetDefaults} className="px-3 py-2 rounded-lg text-xs font-medium text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 bg-stone-200/60 dark:bg-stone-800 transition-colors">
+                                    重設實帳
+                                </button>
+                                <button onClick={() => setShowAddForm(!showAddForm)} className="flex items-center gap-1.5 bg-sage-600 hover:bg-sage-700 text-white px-4 py-2 rounded-lg text-xs md:text-sm font-bold shadow-sm active:scale-95 smooth-transition">
+                                    <Icons.PlusCircle /> {showAddForm ? '取消' : '新增收款'}
+                                </button>
+                            </div>
+                        </div>
+
+                        {showAddForm && (
+                            <form onSubmit={handleAddPayment} className="bg-stone-100/70 dark:bg-stone-800/50 p-4 border-b border-stone-200 dark:border-stone-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                                <div className="space-y-1">
+                                    <label className="text-[10px] text-stone-500 font-bold uppercase">收款日期</label>
+                                    <input type="date" required value={addDate} onChange={e => setAddDate(e.target.value)} className="w-full bg-white dark:bg-[#121212] border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2" />
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="text-[10px] text-stone-500 font-bold uppercase">入帳類型</label>
+                                    <select value={addType} onChange={e => setAddType(e.target.value)} className="w-full bg-white dark:bg-[#121212] border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2 text-sm">
+                                        {LOAN_PAYMENT_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+                                    </select>
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="text-[10px] text-stone-500 font-bold uppercase">實收金額 (HKD)</label>
+                                    <input type="number" required min="1" step="any" value={addAmount} onChange={e => setAddAmount(e.target.value)} placeholder="20209" className="w-full bg-white dark:bg-[#121212] border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2 font-bold" />
+                                </div>
+                                <div className="space-y-1">
+                                    <label className="text-[10px] text-stone-500 font-bold uppercase">備註 (選填)</label>
+                                    <input type="text" value={addNote} onChange={e => setAddNote(e.target.value)} placeholder="例：13/39 或分期尾數" className="w-full bg-white dark:bg-[#121212] border border-stone-200 dark:border-stone-700 rounded-lg px-3 py-2" />
+                                </div>
+                                <button type="submit" className="w-full bg-sage-600 hover:bg-sage-700 text-white px-4 py-2.5 rounded-lg font-bold text-sm">加入紀錄</button>
+                            </form>
+                        )}
+
+                        <div className="overflow-x-auto custom-scrollbar max-h-[380px]">
+                            <table className="w-full text-left text-sm whitespace-nowrap min-w-[660px]">
+                                <thead className="text-[11px] font-semibold tracking-widest text-stone-500 bg-stone-100/60 dark:bg-stone-900/60 border-b border-stone-200 dark:border-stone-800 sticky top-0 z-10">
+                                    <tr>
+                                        <th className="py-3 px-4">收款日期</th>
+                                        <th className="py-3 px-4">入帳類型</th>
+                                        <th className="py-3 px-4 text-right">實收金額 (HKD)</th>
+                                        <th className="py-3 px-4">備註</th>
+                                        <th className="py-3 px-4 w-12 text-center">刪</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-stone-100 dark:divide-stone-800/60">
+                                    {sortedPayments.map(p => (
+                                        <tr key={p.id} className="hover:bg-stone-50 dark:hover:bg-stone-800/40">
+                                            <td className="py-2 px-4">
+                                                <input type="date" value={p.date} onChange={e => handleUpdatePayment(p.id, 'date', e.target.value)} className="bg-transparent font-mono text-xs md:text-sm w-[125px]" />
+                                            </td>
+                                            <td className="py-2 px-4">
+                                                <select
+                                                    value={p.type}
+                                                    onChange={e => handleUpdatePayment(p.id, 'type', e.target.value)}
+                                                    className="bg-stone-100/80 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-md px-2 py-1 text-xs font-medium outline-none"
+                                                >
+                                                    {LOAN_PAYMENT_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
+                                                </select>
+                                            </td>
+                                            <td className="py-2 px-4 text-right">
+                                                <input
+                                                    type="number"
+                                                    value={p.amount}
+                                                    onChange={e => handleUpdatePayment(p.id, 'amount', e.target.value === '' ? '' : Number(e.target.value))}
+                                                    className="w-[100px] bg-transparent text-right font-mono font-bold text-sage-700 dark:text-sage-400 outline-none border-b border-transparent focus:border-sage-500"
+                                                />
+                                            </td>
+                                            <td className="py-2 px-4">
+                                                <input
+                                                    type="text"
+                                                    value={p.note || ''}
+                                                    onChange={e => handleUpdatePayment(p.id, 'note', e.target.value)}
+                                                    placeholder="—"
+                                                    className="w-full min-w-[160px] bg-transparent text-xs text-stone-500 dark:text-stone-400 outline-none border-b border-transparent focus:border-stone-500"
+                                                />
+                                            </td>
+                                            <td className="py-2 px-4 text-center">
+                                                <button onClick={() => handleDeletePayment(p.id)} className="text-stone-400 hover:text-red-500 p-1"><Icons.Trash2 /></button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </Card>
+
+                    {/* 動態攤還與未來預測矩陣 */}
                     <div>
-                        <SectionTitle title="債務回收矩陣" subtitle="Amortization Schedule" />
-                        <Card className="p-0 overflow-hidden"><div className="overflow-x-auto custom-scrollbar max-h-[500px]"><table className="w-full text-left text-sm whitespace-nowrap"><thead className="text-[11px] font-semibold text-stone-500 bg-stone-50 dark:bg-stone-900/50 sticky top-0"><tr><th className="py-4 px-6">期數</th><th className="py-4 px-6">日期</th><th className="py-4 px-6 text-right">常規供款</th><th className="py-4 px-6 text-right">當月總收</th><th className="py-4 px-6 text-right">剩餘主本金</th><th className="py-4 px-6 text-center">狀態</th></tr></thead><tbody className="divide-y divide-stone-100 dark:divide-stone-800/60 font-mono text-xs">
-                            {schedule.map((row) => (
-                                <tr key={row.period} className={row.status === 'current' ? 'bg-stone-200/60 dark:bg-stone-800/60 font-medium' : (row.status === 'paid' ? 'text-stone-400 dark:text-stone-600' : 'text-stone-600 dark:text-stone-400')}>
-                                    <td className="py-3 px-6">{row.period}</td><td className="py-3 px-6">{row.date}</td><td className="py-3 px-6 text-right">${row.pmt.toFixed(2)}</td><td className="py-3 px-6 text-right">${(row.pmt + row.oldDebt).toFixed(2)}</td><td className="py-3 px-6 text-right">{row.balance > 0 ? row.balance.toFixed(2) : '—'}</td>
-                                    <td className="py-3 px-6 text-center text-[10px]">{row.status === 'current' ? '本月' : (row.status === 'paid' ? '已付' : '未到期')}</td>
-                                </tr>
-                            ))}
-                        </tbody></table></div></Card>
+                        <SectionTitle title="動態債務攤還矩陣" subtitle={`已完成 ${outstandingLoan.regPaidCount} 期 · 尚餘 ${outstandingLoan.futureRegCount} 期常規 + 成功費`} />
+                        <Card className="p-0 overflow-hidden">
+                            <div className="overflow-x-auto custom-scrollbar max-h-[500px]">
+                                <table className="w-full text-left text-sm whitespace-nowrap min-w-[680px]">
+                                    <thead className="text-[11px] font-semibold text-stone-500 bg-stone-50 dark:bg-stone-900 sticky top-0 z-10 border-b border-stone-200 dark:border-stone-800">
+                                        <tr>
+                                            <th className="py-3.5 px-4">期次</th>
+                                            <th className="py-3.5 px-4">實收／預計日期</th>
+                                            <th className="py-3.5 px-4 text-right">金額 (HKD)</th>
+                                            <th className="py-3.5 px-4 text-right">利息部分</th>
+                                            <th className="py-3.5 px-4 text-right">抵扣本金</th>
+                                            <th className="py-3.5 px-4 text-right">剩餘主本金</th>
+                                            <th className="py-3.5 px-4 text-center">狀態</th>
+                                            <th className="py-3.5 px-4">說明</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-stone-100 dark:divide-stone-800/60 font-mono text-xs">
+                                        {schedule.map((row) => (
+                                            <tr key={row.key} className={
+                                                row.status === 'deferred' ? 'bg-amber-50/50 dark:bg-amber-900/15 text-amber-900 dark:text-amber-300' :
+                                                row.status === 'partial' ? 'bg-rose-50/50 dark:bg-rose-900/15 font-bold' :
+                                                row.status === 'paid' || row.status === 'extra_paid' ? 'text-stone-500 dark:text-stone-400' :
+                                                'text-stone-700 dark:text-stone-300'
+                                            }>
+                                                <td className="py-3 px-4 font-bold">{row.periodLabel}</td>
+                                                <td className="py-3 px-4">{row.date}</td>
+                                                <td className="py-3 px-4 text-right font-bold">${row.pmt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                                                <td className="py-3 px-4 text-right">{row.interest > 0 ? `$${row.interest.toFixed(2)}` : '—'}</td>
+                                                <td className="py-3 px-4 text-right">{row.principal !== 0 ? `${row.principal > 0 ? '' : '+'}$${Math.abs(row.principal).toFixed(2)}` : '—'}</td>
+                                                <td className="py-3 px-4 text-right">{row.balance > 0 ? `$${row.balance.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</td>
+                                                <td className="py-3 px-4 text-center text-[10px] font-sans">{badgeForStatus(row.status)}</td>
+                                                <td className="py-3 px-4 font-sans text-[11px] text-stone-500 dark:text-stone-400">{row.note}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </Card>
                     </div>
                 </div>
             );
@@ -1954,7 +2480,23 @@
                         <Card><SectionTitle title="現金流分配" subtitle="Cash Flow" />
                             <div className="space-y-4">
                                 <div className="flex justify-between text-sm p-2"><span className="text-stone-600 dark:text-stone-400">警察底薪 <span className="text-[10px] text-sage-600 dark:text-sage-400 font-bold ml-1">(Pt.{currentSalaryPt})</span></span><span className="font-semibold">+${num(currentBaseSalary).toLocaleString()}</span></div>
-                                {currentLoanPmt > 0 && <div className="flex justify-between text-sm p-2"><span className="text-stone-600 dark:text-stone-400">常規還款收入</span><span className="font-semibold">+${num(currentLoanPmt).toLocaleString()}</span></div>}
+                                {currentLoanPmt > 0 && (
+                                    <div className="flex justify-between items-center text-sm p-2">
+                                        <span className="text-stone-600 dark:text-stone-400 flex items-center gap-1.5 flex-wrap">
+                                            <span>預期常規還款</span>
+                                            {outstandingLoan.currentMonthRegularCollected >= 20208 ? (
+                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sage-100 dark:bg-sage-900/40 text-sage-700 dark:text-sage-400">本月已收齊</span>
+                                            ) : outstandingLoan.currentMonthDeferred ? (
+                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400">本月已延期</span>
+                                            ) : outstandingLoan.currentMonthRegularCollected > 0 ? (
+                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400">本月實收 ${Math.round(outstandingLoan.currentMonthRegularCollected).toLocaleString()}</span>
+                                            ) : (
+                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-200 dark:bg-stone-800 text-stone-500">本月未收</span>
+                                            )}
+                                        </span>
+                                        <span className="font-semibold">+${num(currentLoanPmt).toLocaleString()}</span>
+                                    </div>
+                                )}
                                 {currentOldDebtPmt > 0 && <div className="flex justify-between text-sm p-2"><span className="text-stone-600 dark:text-stone-400">舊債額外還款</span><span className="font-semibold text-sage-600 dark:text-sage-400">+${num(currentOldDebtPmt).toLocaleString()}</span></div>}
                                 <div className="flex justify-between font-bold p-3 bg-stone-100 dark:bg-stone-800/50 rounded-lg text-lg"><span className="text-stone-800 dark:text-stone-200">總流入</span><span className="text-stone-900 dark:text-stone-100">${totalIncome.toLocaleString()}</span></div>
                             </div>
