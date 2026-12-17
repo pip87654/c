@@ -2143,20 +2143,20 @@
                         </div>
                     )}
 
-                    {/* 主再平衡表：緊湊三欄設計，手機直屏一屏完整看齊「代號｜目前市值｜本月應買入」 */}
+                    {/* 主再平衡表：緊湊三欄設計，第二欄為「本月應買入」（放大高亮），第三欄為「目前市值」 */}
                     <Card className="p-0 overflow-hidden">
                         <div className="overflow-x-auto custom-scrollbar">
                             <table className="w-full text-left text-sm whitespace-nowrap">
-                                <thead className="text-[10px] md:text-[11px] font-semibold tracking-wider text-stone-500 bg-stone-100 dark:bg-stone-900 border-b border-stone-200 dark:border-stone-800">
+                                <thead className="text-[11px] md:text-xs font-semibold tracking-wider text-stone-500 bg-stone-100 dark:bg-stone-900 border-b border-stone-200 dark:border-stone-800">
                                     <tr>
                                         <th className="py-3 pl-3 pr-2 sm:px-4 sticky left-0 z-10 bg-stone-100 dark:bg-stone-900 border-r border-stone-200/70 dark:border-stone-800 w-[72px] sm:w-auto">代號</th>
-                                        <th className="py-3 px-2 sm:px-4 text-right bg-amber-50/60 dark:bg-amber-900/25 text-amber-900 dark:text-amber-400 w-[108px] sm:w-auto">
-                                            <span className="sm:hidden">目前市值</span>
-                                            <span className="hidden sm:inline">2. 目前市值(USD)</span>
-                                        </th>
-                                        <th className="py-3 pl-2 pr-3 sm:px-4 text-right bg-sky-50/70 dark:bg-sky-900/25 text-sky-900 dark:text-sky-400 w-[96px] sm:w-auto">
+                                        <th className="py-3 px-2.5 sm:px-4 text-right bg-sky-50/70 dark:bg-sky-900/25 text-sky-900 dark:text-sky-400 font-bold w-[104px] sm:w-auto">
                                             <span className="sm:hidden">本月應買入</span>
                                             <span className="hidden sm:inline">本月應買入(USD)</span>
+                                        </th>
+                                        <th className="py-3 px-2 sm:px-4 text-right bg-amber-50/60 dark:bg-amber-900/25 text-amber-900 dark:text-amber-400 w-[104px] sm:w-auto">
+                                            <span className="sm:hidden">目前市值</span>
+                                            <span className="hidden sm:inline">2. 目前市值(USD)</span>
                                         </th>
                                         <th className="py-3 px-3 sm:px-4 text-right">目標比例</th>
                                         <th className="py-3 px-3 sm:px-4 text-right">現佔比</th>
@@ -2171,7 +2171,7 @@
                                         <tr key={row.symbol} className={`group row-smooth hover:bg-stone-50 dark:hover:bg-stone-800/40 ${row.status === 'skipped' ? 'opacity-70' : ''}`}>
                                             <td className="py-2.5 pl-3 pr-2 sm:px-4 font-bold font-sans sticky left-0 z-10 bg-white dark:bg-[#181818] group-hover:bg-stone-50 dark:group-hover:bg-stone-800/90 border-r border-stone-200/60 dark:border-stone-800/80 transition-colors">
                                                 <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2">
-                                                    <span className="text-xs sm:text-sm tracking-tight">{row.symbol}</span>
+                                                    <span className="text-sm sm:text-base tracking-tight">{row.symbol}</span>
                                                     {row.status === 'skipped' && (
                                                         <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-amber-100/80 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 w-fit">
                                                             略過${row.rawBuy}
@@ -2184,15 +2184,15 @@
                                                     )}
                                                 </div>
                                             </td>
+                                            <td className="py-2.5 px-2.5 sm:px-4 text-right bg-sky-50/50 dark:bg-sky-900/20 font-black">
+                                                {row.buyAmount > 0 ? (
+                                                    <span key={row.buyAmount} className="inline-block animate-pop text-sky-700 dark:text-sky-400 text-lg sm:text-xl leading-none">${row.buyAmount.toLocaleString()}</span>
+                                                ) : (
+                                                    <span className="text-stone-400 dark:text-stone-600 text-base sm:text-lg leading-none">$0</span>
+                                                )}
+                                            </td>
                                             <td className="py-2 px-1.5 sm:px-3 bg-amber-50/40 dark:bg-amber-900/20">
                                                 <input type="number" inputMode="decimal" value={tickers[idx].currentVal} onChange={(e) => handleTickerValChange(idx, e.target.value)} className="w-[88px] sm:w-[108px] float-right bg-white dark:bg-[#121212] border border-amber-200/80 dark:border-amber-700/50 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 outline-none rounded-lg py-1 px-2 text-right font-bold text-amber-900 dark:text-amber-400 smooth-spring" />
-                                            </td>
-                                            <td className="py-2.5 pl-2 pr-3 sm:px-4 text-right bg-sky-50/50 dark:bg-sky-900/20 font-bold">
-                                                {row.buyAmount > 0 ? (
-                                                    <span key={row.buyAmount} className="inline-block animate-pop text-sky-700 dark:text-sky-400 text-sm sm:text-base">${row.buyAmount.toLocaleString()}</span>
-                                                ) : (
-                                                    <span className="text-stone-400 dark:text-stone-600 text-sm">$0</span>
-                                                )}
                                             </td>
                                             <td className="py-2.5 px-3 sm:px-4 text-right text-xs sm:text-sm">{num(row.targetPct).toFixed(2)}%</td>
                                             <td className="py-2.5 px-3 sm:px-4 text-right text-stone-500 text-xs sm:text-sm">{row.currentPct.toFixed(2)}%</td>
@@ -2213,11 +2213,11 @@
                                             <span className="sm:hidden">合計({rebalanceResult.orderCount}筆)</span>
                                             <span className="hidden sm:inline">合計 ({rebalanceResult.orderCount} 筆買入)</span>
                                         </td>
+                                        <td className="py-3 px-2.5 sm:px-4 text-right bg-sky-50/60 dark:bg-sky-900/20 text-sky-700 dark:text-sky-400 text-base sm:text-lg font-black">${rebalanceResult.totalBuyAmount.toLocaleString()}</td>
                                         <td className="py-3 px-2 sm:px-4 text-right bg-amber-50/50 dark:bg-amber-900/20 text-amber-900 dark:text-amber-400">
                                             <span className="sm:hidden">${Math.round(rebalanceResult.totalCurrent).toLocaleString()}</span>
                                             <span className="hidden sm:inline">${rebalanceResult.totalCurrent.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
                                         </td>
-                                        <td className="py-3 pl-2 pr-3 sm:px-4 text-right bg-sky-50/60 dark:bg-sky-900/20 text-sky-700 dark:text-sky-400 text-xs sm:text-sm">${rebalanceResult.totalBuyAmount.toLocaleString()}</td>
                                         <td className="py-3 px-3 sm:px-4 text-right text-stone-600 dark:text-stone-300">{rebalanceResult.totalTargetPct.toFixed(2)}%</td>
                                         <td className="py-3 px-3 sm:px-4 text-right text-stone-500">{rebalanceResult.totalCurrent > 0 ? '100.00%' : '0.00%'}</td>
                                         <td className="py-3 px-3 sm:px-4 text-right text-stone-700 dark:text-stone-200">${rebalanceResult.targetTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
