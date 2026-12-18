@@ -1733,6 +1733,19 @@
             );
         }
 
+        const ETF_META = {
+            AVDV: { factor: 'value',    region: 'intl', defaultPrice: 99,  decExDivRisk: false, label: '國際小盤價值' },
+            AVUV: { factor: 'value',    region: 'us',   defaultPrice: 110, decExDivRisk: false, label: '美國小盤價值' },
+            IMOM: { factor: 'momentum', region: 'intl', defaultPrice: 33,  decExDivRisk: true,  label: '國際動能' },
+            IVAL: { factor: 'value',    region: 'intl', defaultPrice: 35,  decExDivRisk: true,  label: '國際量化價值' },
+            QMOM: { factor: 'momentum', region: 'us',   defaultPrice: 66,  decExDivRisk: true,  label: '美國動能' },
+            QVAL: { factor: 'value',    region: 'us',   defaultPrice: 59,  decExDivRisk: true,  label: '美國量化價值' }
+        };
+
+        const DEFAULT_ETF_PRICES = {
+            AVDV: 99, AVUV: 110, IMOM: 33, IVAL: 35, QMOM: 66, QVAL: 59
+        };
+
         function RebalanceTab({ rawNewMoney, setRawNewMoney, tickers, setTickers }) {
             const [isOcrProcessing, setIsOcrProcessing] = useState(false);
             const [ocrProgress, setOcrProgress] = useState('');
@@ -1740,7 +1753,19 @@
             const [showRuleSettings, setShowRuleSettings] = useState(false);
             const fileInputRef = useRef(null);
 
-            // 2027 實戰規則設定（獨立持久化，不影響原有 localStorage 資料）
+            // 兩層混合再平衡規則設定（獨立持久化，保留所有舊 localStorage 鍵）
+            const [strategyMode, setStrategyMode] = useState(() => {
+                try {
+                    const saved = window.localStorage.getItem('fire_rebalance_strategy_v1');
+                    return saved !== null ? JSON.parse(saved) : 'hybrid';
+                } catch (e) { return 'hybrid'; }
+            });
+            const [singleOrderCap, setSingleOrderCap] = useState(() => {
+                try {
+                    const saved = window.localStorage.getItem('fire_rebalance_single_cap_v1');
+                    return saved !== null ? JSON.parse(saved) : 2500;
+                } catch (e) { return 2500; }
+            });
             const [minOrderThreshold, setMinOrderThreshold] = useState(() => {
                 try {
                     const saved = window.localStorage.getItem('fire_rebalance_min_order_v1');
@@ -1750,17 +1775,52 @@
             const [bufferPct, setBufferPct] = useState(() => {
                 try {
                     const saved = window.localStorage.getItem('fire_rebalance_buffer_pct_v1');
-                    return saved !== null ? JSON.parse(saved) : 0.3;
-                } catch (e) { return 0.3; }
+                    return saved !== null ? JSON.parse(saved) : 2.0;
+                } catch (e) { return 2.0; }
+            });
+            const [etfPrices, setEtfPrices] = useState(() => {
+                try {
+                    const saved = window.localStorage.getItem('fire_rebalance_prices_v1');
+                    return saved ? { ...DEFAULT_ETF_PRICES, ...JSON.parse(saved) } : { ...DEFAULT_ETF_PRICES };
+                } catch (e) { return { ...DEFAULT_ETF_PRICES }; }
+            });
+            const [skippedExDiv, setSkippedExDiv] = useState(() => {
+                try {
+                    const saved = window.localStorage.getItem('fire_rebalance_skip_exdiv_v1');
+                    return saved ? JSON.parse(saved) : [];
+                } catch (e) { return []; }
             });
 
-            useEffect(() => {
-                try { window.localStorage.setItem('fire_rebalance_min_order_v1', JSON.stringify(minOrderThreshold)); } catch (e) {}
-            }, [minOrderThreshold]);
+            useEffect(() => { try { window.localStorage.setItem('fire_rebalance_strategy_v1', JSON.stringify(strategyMode)); } catch (e) {} }, [strategyMode]);
+            useEffect(() => { try { window.localStorage.setItem('fire_rebalance_single_cap_v1', JSON.stringify(singleOrderCap)); } catch (e) {} }, [singleOrderCap]);
+            useEffect(() => { try { window.localStorage.setItem('fire_rebalance_min_order_v1', JSON.stringify(minOrderThreshold)); } catch (e) {} }, [minOrderThreshold]);
+            useEffect(() => { try { window.localStorage.setItem('fire_rebalance_buffer_pct_v1', JSON.stringify(bufferPct)); } catch (e) {} }, [bufferPct]);
+            useEffect(() => { try { window.localStorage.setItem('fire_rebalance_prices_v1', JSON.stringify(etfPrices)); } catch (e) {} }, [etfPrices]);
+            useEffect(() => { try { window.localStorage.setItem('fire_rebalance_skip_exdiv_v1', JSON.stringify(skippedExDiv)); } catch (e) {} }, [skippedExDiv]);
 
-            useEffect(() => {
-                try { window.localStorage.setItem('fire_rebalance_buffer_pct_v1', JSON.stringify(bufferPct)); } catch (e) {}
-            }, [bufferPct]);
+            // 偵測是否處於 12 月除息高危窗口 (12/10 – 12/26)
+            const isDecExDivWindow = useMemo(() => {
+                const now = new Date();
+                return now.getMonth() === 11 && now.getDate() >= 10 && now.getDate() <= 26;
+            }, []);
+
+            const toggleSkipSymbol = (symbol) => {
+                setSkippedExDiv(prev => prev.includes(symbol) ? prev.filter(s => s !== symbol) : [...prev, symbol]);
+            };
+
+            const toggleSkipAllAlphaArchitect = () => {
+                const aaList = ['IMOM', 'IVAL', 'QMOM', 'QVAL'];
+                const allSkipped = aaList.every(s => skippedExDiv.includes(s));
+                if (allSkipped) {
+                    setSkippedExDiv(prev => prev.filter(s => !aaList.includes(s)));
+                } else {
+                    setSkippedExDiv(prev => Array.from(new Set([...prev, ...aaList])));
+                }
+            };
+
+            const handlePriceChange = (symbol, rawVal) => {
+                setEtfPrices(prev => ({ ...prev, [symbol]: rawVal === '' ? '' : Number(rawVal) }));
+            };
 
             const preprocessImage = (file) => {
                 return new Promise((resolve, reject) => {
@@ -1814,7 +1874,6 @@
                     const lines = text.split(/[\r\n]+/);
                     
                     for (let line of lines) {
-                        // 1. 現金解析 (完美運作版，保留)
                         if ((line.includes('現金') || line.includes('總計') || line.includes('Cash')) && !line.includes('USD')) {
                             let cashStr = line.replace(/.*(現金|Cash|總計)/i, '').trim();
                             cashStr = cashStr.replace(/S/gi, '5');
@@ -1839,21 +1898,17 @@
                             }
                         }
                         
-                        // 2. 股票市值解析 (無敵數值門檻過濾版)
                         newTickers.forEach((t, idx) => {
                             if (line.includes(t.symbol)) {
                                 let afterTicker = line.substring(line.indexOf(t.symbol) + t.symbol.length);
-                                // 提取所有可能的數字群組 (包含逗號與小數點)
                                 let numberMatches = afterTicker.match(/[\d,]+(?:\.\d+)?/g);
                                 if (numberMatches) {
                                     for (let str of numberMatches) {
                                         if (str === ',' || str === '.') continue;
                                         let val = parseFloat(str.replace(/,/g, ''));
-                                        // 過濾掉交易所名稱誤認成的零星數字 (例如 NA5DAQ 會被提取出 5)
-                                        // 市值必定大於 100，利用此門檻精準鎖定真正的持倉金額
                                         if (!isNaN(val) && val > 100) {
                                             newTickers[idx].currentVal = val;
-                                            break; // 抓到第一個符合大數字的即為市值，停止往後抓成本價
+                                            break;
                                         }
                                     }
                                 }
@@ -1872,137 +1927,279 @@
                 if(fileInputRef.current) fileInputRef.current.value = '';
             };
 
-            // 核心計算：遞迴防碎單再平衡演算法 (Recursive Anti-Small-Order Rebalancing)
+            // 核心計算：兩層混合再平衡引擎（第一層：整股單一／雙缺口水池均衡；第二層：5/25 雙層紅線監察）
             const rebalanceResult = useMemo(() => {
                 const safeRaw = Math.max(0, num(rawNewMoney));
                 const safeBuffer = Math.max(0, num(bufferPct));
                 const threshold = Math.max(0, num(minOrderThreshold));
+                const singleCap = Math.max(0, num(singleOrderCap));
 
                 const actualNewMoneyRaw = safeRaw / (1 + safeBuffer / 100);
                 const cashPool = Math.floor(actualNewMoneyRaw);
                 const totalCurrent = tickers.reduce((sum, t) => sum + num(t.currentVal), 0);
                 const targetTotal = totalCurrent + cashPool;
                 const totalTargetPct = tickers.reduce((sum, t) => sum + num(t.targetPct), 0);
+                const skippedSet = new Set(skippedExDiv || []);
 
-                // Step 1: 計算每隻 ETF 的目標總值與正向缺口
+                // Step 1: 計算每隻 ETF 基礎數據、資金缺口與 Swedroe 5/25 允許漂移區間
                 const baseRows = tickers.map((t, idx) => {
+                    const meta = ETF_META[t.symbol] || { factor: 'value', region: 'us', defaultPrice: 50, decExDivRisk: false };
                     const currentVal = num(t.currentVal);
+                    const targetPct = num(t.targetPct);
                     const currentPct = totalCurrent > 0 ? (currentVal / totalCurrent) * 100 : 0;
-                    const targetValue = targetTotal * (num(t.targetPct) / 100);
+                    const targetValue = targetTotal * (targetPct / 100);
                     const gap = targetValue - currentVal;
                     const posGap = Math.max(0, gap);
-                    return { ...t, idx, currentVal, currentPct, targetValue, gap, posGap };
+                    const band = Math.min(5.0, targetPct * 0.25);
+                    const lowPct = Math.max(0, targetPct - band);
+                    const highPct = targetPct + band;
+                    const price = Math.max(0, num(etfPrices[t.symbol] ?? meta.defaultPrice));
+                    const isSkippedExDiv = skippedSet.has(t.symbol);
+                    return {
+                        ...t,
+                        ...meta,
+                        idx,
+                        currentVal,
+                        targetPct,
+                        currentPct,
+                        targetValue,
+                        gap,
+                        posGap,
+                        band,
+                        lowPct,
+                        highPct,
+                        price,
+                        isSkippedExDiv
+                    };
                 });
 
                 const sumAllPosGap = baseRows.reduce((sum, r) => sum + r.posGap, 0);
                 const rawAllocs = baseRows.map(r => (sumAllPosGap > 0 && cashPool > 0) ? cashPool * (r.posGap / sumAllPosGap) : 0);
 
-                // Step 2: 遞迴過濾低於單筆門檻 (預設 $300) 之碎單
-                let activeIndices = baseRows.filter(r => r.posGap > 0).map(r => r.idx);
-                if (activeIndices.length === 0 && cashPool > 0 && baseRows.length > 0) {
-                    activeIndices = baseRows.map(r => r.idx);
-                }
-
+                // Step 2: 依所選策略分配金額（預設 'hybrid'：單一／雙缺口整股；備用 'proportional'：多隻比例）
+                const targetAllocs = new Array(tickers.length).fill(0);
+                const rankMap = new Array(tickers.length).fill(0);
                 const eliminatedSet = new Set();
-                if (cashPool > 0 && threshold > 0) {
-                    while (activeIndices.length > 1) {
-                        const sumActiveGap = activeIndices.reduce((s, i) => s + baseRows[i].posGap, 0);
-                        if (sumActiveGap <= 0) break;
 
-                        let minIdx = activeIndices[0];
-                        let minAlloc = cashPool * (baseRows[minIdx].posGap / sumActiveGap);
+                if (cashPool > 0 && baseRows.length > 0) {
+                    if (strategyMode === 'hybrid') {
+                        // 篩選可買候選（未勾選除息暫避）並按資金缺口由大至小排序
+                        let candidates = baseRows
+                            .filter(r => !r.isSkippedExDiv)
+                            .sort((a, b) => b.gap - a.gap);
 
-                        for (let k = 1; k < activeIndices.length; k++) {
-                            const idx = activeIndices[k];
-                            const alloc = cashPool * (baseRows[idx].posGap / sumActiveGap);
-                            if (alloc < minAlloc - 1e-9 || (Math.abs(alloc - minAlloc) <= 1e-9 && baseRows[idx].posGap < baseRows[minIdx].posGap)) {
-                                minAlloc = alloc;
-                                minIdx = idx;
+                        if (candidates.length === 0) {
+                            candidates = [...baseRows].sort((a, b) => b.gap - a.gap);
+                        }
+
+                        if (candidates.length === 1 || cashPool <= singleCap) {
+                            // 單筆 <= $2,500：100% 集中買入缺口最大第 1 隻
+                            targetAllocs[candidates[0].idx] = cashPool;
+                            rankMap[candidates[0].idx] = 1;
+                        } else {
+                            // 單筆 > $2,500：Water-Fill 雙缺口均衡注水（避免第 2 隻被過度灌爆 5/25 上限）
+                            const c1 = candidates[0];
+                            const c2 = candidates[1];
+                            let x1 = Math.round((cashPool + c1.gap - c2.gap) / 2);
+                            let x2 = cashPool - x1;
+                            const minSecondNeed = Math.max(threshold, c2.price > 0 ? Math.ceil(c2.price + 0.05) : 0);
+
+                            if (x2 < minSecondNeed) {
+                                // 若第 2 隻分得不足門檻或不足 1 股，全部併入第 1 隻免多付一筆佣金
+                                targetAllocs[c1.idx] = cashPool;
+                                rankMap[c1.idx] = 1;
+                            } else if (x1 < 0) {
+                                targetAllocs[c2.idx] = cashPool;
+                                rankMap[c2.idx] = 1;
+                            } else {
+                                targetAllocs[c1.idx] = x1;
+                                targetAllocs[c2.idx] = x2;
+                                rankMap[c1.idx] = 1;
+                                rankMap[c2.idx] = 2;
+                            }
+                        }
+                    } else {
+                        // 舊版備選：遞迴防碎單多隻比例分配
+                        let activeIndices = baseRows.filter(r => r.posGap > 0 && !r.isSkippedExDiv).map(r => r.idx);
+                        if (activeIndices.length === 0) {
+                            activeIndices = baseRows.filter(r => !r.isSkippedExDiv).map(r => r.idx);
+                        }
+                        if (activeIndices.length === 0) activeIndices = baseRows.map(r => r.idx);
+
+                        if (threshold > 0) {
+                            while (activeIndices.length > 1) {
+                                const sumActiveGap = activeIndices.reduce((s, i) => s + baseRows[i].posGap, 0);
+                                if (sumActiveGap <= 0) break;
+                                let minIdx = activeIndices[0];
+                                let minAlloc = cashPool * (baseRows[minIdx].posGap / sumActiveGap);
+                                for (let k = 1; k < activeIndices.length; k++) {
+                                    const idx = activeIndices[k];
+                                    const alloc = cashPool * (baseRows[idx].posGap / sumActiveGap);
+                                    if (alloc < minAlloc - 1e-9 || (Math.abs(alloc - minAlloc) <= 1e-9 && baseRows[idx].posGap < baseRows[minIdx].posGap)) {
+                                        minAlloc = alloc;
+                                        minIdx = idx;
+                                    }
+                                }
+                                if (minAlloc < threshold) {
+                                    activeIndices = activeIndices.filter(i => i !== minIdx);
+                                    eliminatedSet.add(minIdx);
+                                } else {
+                                    break;
+                                }
                             }
                         }
 
-                        if (minAlloc < threshold) {
-                            activeIndices = activeIndices.filter(i => i !== minIdx);
-                            eliminatedSet.add(minIdx);
+                        const sumActiveGap = activeIndices.reduce((s, i) => s + baseRows[i].posGap, 0);
+                        const exactEntries = activeIndices.map(i => {
+                            const weight = sumActiveGap > 0 ? (baseRows[i].posGap / sumActiveGap) : (1 / activeIndices.length);
+                            const exactVal = cashPool * weight;
+                            const floored = Math.floor(exactVal);
+                            return { idx: i, floored, remainder: exactVal - floored, posGap: baseRows[i].posGap };
+                        });
+                        let assigned = exactEntries.reduce((s, e) => s + e.floored, 0);
+                        let leftoverAssign = cashPool - assigned;
+                        exactEntries.sort((a, b) => (b.remainder - a.remainder) || (b.posGap - a.posGap));
+                        for (let k = 0; k < leftoverAssign && k < exactEntries.length; k++) {
+                            exactEntries[k].floored += 1;
+                        }
+                        exactEntries.forEach(e => { targetAllocs[e.idx] = e.floored; });
+                    }
+                }
+
+                // Step 3: 整股向下取整計算（兩層混合模式採「整股 + 限價 Ask+$0.05」；舊版模式沿用整數美元）
+                const sharesArr = new Array(tickers.length).fill(0);
+                const buyAmounts = new Array(tickers.length).fill(0);
+
+                baseRows.forEach((r, i) => {
+                    const alloc = targetAllocs[i];
+                    if (alloc > 0) {
+                        if (strategyMode === 'hybrid' && r.price > 0) {
+                            const limitPrice = r.price + 0.05;
+                            const wholeShares = Math.floor(alloc / limitPrice);
+                            sharesArr[i] = wholeShares;
+                            buyAmounts[i] = Math.round(wholeShares * r.price);
                         } else {
-                            break;
+                            buyAmounts[i] = Math.round(alloc);
+                            sharesArr[i] = r.price > 0 ? Math.floor(alloc / (r.price + 0.05)) : 0;
                         }
                     }
-                }
+                });
 
-                // Step 3: 最大餘額法精確分配整數美元 (確保總買入額 === cashPool，零四捨五入漂移)
-                const buyAmounts = new Array(tickers.length).fill(0);
-                const activeGapPcts = new Array(tickers.length).fill(0);
+                const totalBuyAmount = buyAmounts.reduce((s, v) => s + v, 0);
+                const leftoverCash = Math.max(0, cashPool - totalBuyAmount);
+                const postTotal = totalCurrent + totalBuyAmount;
 
-                if (cashPool > 0 && activeIndices.length > 0) {
-                    const sumActiveGap = activeIndices.reduce((s, i) => s + baseRows[i].posGap, 0);
-                    const exactEntries = activeIndices.map(i => {
-                        const weight = sumActiveGap > 0 ? (baseRows[i].posGap / sumActiveGap) : (1 / activeIndices.length);
-                        activeGapPcts[i] = weight;
-                        const exactVal = cashPool * weight;
-                        const floored = Math.floor(exactVal);
-                        return { idx: i, floored, remainder: exactVal - floored, posGap: baseRows[i].posGap };
-                    });
-
-                    let assigned = exactEntries.reduce((s, e) => s + e.floored, 0);
-                    let leftover = cashPool - assigned;
-
-                    exactEntries.sort((a, b) => (b.remainder - a.remainder) || (b.posGap - a.posGap));
-                    for (let k = 0; k < leftover && k < exactEntries.length; k++) {
-                        exactEntries[k].floored += 1;
-                    }
-                    exactEntries.forEach(e => { buyAmounts[e.idx] = e.floored; });
-                }
-
-                // Step 4: 彙整最終表格列與交易後統計
+                // Step 4: 彙整各標的交易後權重與第二層 5/25 破線狀態
                 const finalRows = baseRows.map((r, i) => {
                     const buyAmount = buyAmounts[i];
+                    const buyShares = sharesArr[i];
+                    const limitPrice = r.price > 0 ? +(r.price + 0.05).toFixed(2) : 0;
                     const postVal = r.currentVal + buyAmount;
-                    const postPct = targetTotal > 0 ? (postVal / targetTotal) * 100 : 0;
-                    const postDiffPct = postPct - num(r.targetPct);
+                    const postPct = postTotal > 0 ? (postVal / postTotal) * 100 : 0;
+                    const postDiffPct = postPct - r.targetPct;
                     const rawBuy = Math.round(rawAllocs[i]);
-                    let status = 'overweight';
-                    if (buyAmount > 0) {
-                        status = (threshold > 0 && buyAmount < threshold) ? 'below_threshold_single' : 'buy';
+
+                    const breachNow = totalCurrent > 0
+                        ? (r.currentPct > r.highPct ? 'high' : (r.currentPct < r.lowPct ? 'low' : 'ok'))
+                        : 'ok';
+                    const breachPost = postTotal > 0
+                        ? (postPct > r.highPct ? 'high' : (postPct < r.lowPct ? 'low' : 'ok'))
+                        : 'ok';
+
+                    // 若破上限，計算拉回目標權重所需賣出金額與整股數
+                    const sellToTargetAmt = breachPost === 'high'
+                        ? Math.max(0, Math.round(postVal - postTotal * (r.targetPct / 100)))
+                        : 0;
+                    const sellToTargetShares = (sellToTargetAmt > 0 && r.price > 0)
+                        ? Math.max(1, Math.round(sellToTargetAmt / r.price))
+                        : 0;
+
+                    let status = 'hold';
+                    if (r.isSkippedExDiv) {
+                        status = 'exdiv_skip';
+                    } else if (buyAmount > 0) {
+                        status = 'buy';
                     } else if (eliminatedSet.has(i)) {
                         status = 'skipped';
+                    } else if (r.gap <= 0) {
+                        status = 'overweight';
                     }
+
                     return {
                         ...r,
-                        rawGapPct: sumAllPosGap > 0 ? r.posGap / sumAllPosGap : 0,
-                        activeGapPct: activeGapPcts[i],
+                        rank: rankMap[i],
                         rawBuy,
                         buyAmount,
+                        buyShares,
+                        limitPrice,
+                        postVal,
                         postPct,
                         postDiffPct,
+                        breachNow,
+                        breachPost,
+                        sellToTargetAmt,
+                        sellToTargetShares,
                         status
                     };
                 });
 
-                const orderCount = finalRows.filter(r => r.buyAmount > 0).length;
-                const totalBuyAmount = finalRows.reduce((sum, r) => sum + r.buyAmount, 0);
-                const estCommission = orderCount * 0.35; // IBKR US Tiered 最低 $0.35/筆
+                // Step 5: 計算宏觀軸線（價值 60% vs 動能 40%；美國 55% vs 國際 45%）與 ±5% 破線判定
+                const sumPct = (rows, pred, field) => rows.filter(pred).reduce((s, r) => s + r[field], 0);
+                const valueNowPct = sumPct(finalRows, r => r.factor === 'value', 'currentPct');
+                const valuePostPct = sumPct(finalRows, r => r.factor === 'value', 'postPct');
+                const usNowPct = sumPct(finalRows, r => r.region === 'us', 'currentPct');
+                const usPostPct = sumPct(finalRows, r => r.region === 'us', 'postPct');
+
+                const macroAxes = {
+                    valueNowPct,
+                    valuePostPct,
+                    momentumPostPct: postTotal > 0 ? Math.max(0, 100 - valuePostPct) : 0,
+                    valueBreach: postTotal > 0 && (valuePostPct < 55 || valuePostPct > 65),
+                    valueDirection: valuePostPct > 65 ? 'over_value' : (valuePostPct < 55 ? 'over_momentum' : 'ok'),
+                    usNowPct,
+                    usPostPct,
+                    intlPostPct: postTotal > 0 ? Math.max(0, 100 - usPostPct) : 0,
+                    usBreach: postTotal > 0 && (usPostPct < 50 || usPostPct > 60),
+                    usDirection: usPostPct > 60 ? 'over_us' : (usPostPct < 50 ? 'over_intl' : 'ok')
+                };
+
+                const breachedSingleRows = finalRows.filter(r => r.breachPost !== 'ok');
+                const sellCandidates = finalRows.filter(r => r.breachPost === 'high');
+                const hasAny525Breach = breachedSingleRows.length > 0 || macroAxes.valueBreach || macroAxes.usBreach;
+
+                const buyOrders = finalRows
+                    .filter(r => r.buyAmount > 0)
+                    .sort((a, b) => (a.rank || 99) - (b.rank || 99) || b.buyAmount - a.buyAmount);
+
+                const orderCount = buyOrders.length;
+                const estCommission = orderCount * 0.35; // IBKR US Tiered ~$0.35/筆
                 const estCommPct = totalBuyAmount > 0 ? (estCommission / totalBuyAmount) * 100 : 0;
-                const estAutoFxCost = safeRaw * 0.0003; // IBKR AutoFX 典型約 0.03% 調整
-                const skippedCount = eliminatedSet.size;
+                const estAutoFxCost = safeRaw * 0.0003; // IBKR AutoFX 典型約 0.03%
+                const exDivSelectedOrders = buyOrders.filter(r => r.decExDivRisk);
 
                 return {
                     actualNewMoneyRaw,
                     cashPool,
                     totalCurrent,
                     targetTotal,
+                    postTotal,
                     totalTargetPct,
                     finalRows,
+                    buyOrders,
                     orderCount,
                     totalBuyAmount,
+                    leftoverCash,
                     estCommission,
                     estCommPct,
                     estAutoFxCost,
-                    skippedCount,
-                    isPoolBelowThreshold: cashPool > 0 && threshold > 0 && cashPool < threshold,
-                    isLargeFx: safeRaw >= 10256 // 約 HK$80,000（實務手動換匯較划算線）
+                    macroAxes,
+                    breachedSingleRows,
+                    sellCandidates,
+                    hasAny525Breach,
+                    exDivSelectedOrders,
+                    isLargeFx: safeRaw >= 6667 // 約 HK$52,000（AutoFX 0.03% 與手動 $2 交叉點）
                 };
-            }, [rawNewMoney, tickers, minOrderThreshold, bufferPct]);
+            }, [rawNewMoney, tickers, strategyMode, singleOrderCap, minOrderThreshold, bufferPct, etfPrices, skippedExDiv]);
 
             const handleTickerValChange = (idx, rawVal) => {
                 setTickers(prev => prev.map((item, i) =>
@@ -2011,13 +2208,18 @@
             };
 
             const handleCopyOrders = async () => {
-                const orders = rebalanceResult.finalRows.filter(r => r.buyAmount > 0);
+                const orders = rebalanceResult.buyOrders;
                 if (orders.length === 0) return;
                 const today = new Date().toISOString().split('T')[0];
                 const lines = [
-                    `IBKR 再平衡買入清單 (${today})`,
-                    ...orders.map(r => `${r.symbol}: $${r.buyAmount.toLocaleString()}`),
-                    `合計: $${rebalanceResult.totalBuyAmount.toLocaleString()} (${orders.length} 筆，預估佣金 $${rebalanceResult.estCommission.toFixed(2)})`
+                    `IBKR 整股限價再平衡清單 (${today})`,
+                    ...orders.map(r =>
+                        strategyMode === 'hybrid' && r.buyShares > 0
+                            ? `${r.symbol}: 買入 ${r.buyShares} 股 @ 限價 $${r.limitPrice.toFixed(2)} (約 $${r.buyAmount.toLocaleString()})`
+                            : `${r.symbol}: $${r.buyAmount.toLocaleString()}`
+                    ),
+                    `合計: $${rebalanceResult.totalBuyAmount.toLocaleString()} (${orders.length} 筆，預估佣金 ~$${rebalanceResult.estCommission.toFixed(2)}，零頭滾存 $${rebalanceResult.leftoverCash.toLocaleString()})`,
+                    `建議時段: 美東 10:05–11:30 (可成交限價 Ask+$0.05)`
                 ];
                 try {
                     await navigator.clipboard.writeText(lines.join('\n'));
@@ -2035,45 +2237,59 @@
                 }
             };
 
+            const aaAllSkipped = ['IMOM', 'IVAL', 'QMOM', 'QVAL'].every(s => skippedExDiv.includes(s));
+
             return (
-                <div className="space-y-6 md:space-y-8 animate-fade-in-up">
-                    <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
-                        <SectionTitle title="資產再平衡計算機" subtitle="2027 Recursive Cash-Flow Rebalancing" className="mb-0" />
+                <div className="space-y-5 md:space-y-6 animate-fade-in-up">
+                    <div className="flex flex-col md:flex-row md:items-end justify-between gap-3">
+                        <SectionTitle
+                            title="資產再平衡計算機"
+                            subtitle={strategyMode === 'hybrid' ? 'Two-Layer Hybrid · 1–2 Whole Shares + 5/25' : 'Proportional Cash-Flow Rebalancing'}
+                            className="mb-0"
+                        />
                         <div className="flex flex-wrap gap-2">
-                            <button onClick={handleCopyOrders} disabled={rebalanceResult.orderCount === 0} className={`flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs md:text-sm font-bold smooth-transition shadow-sm border ${copiedOrders ? 'bg-sage-600 text-white border-sage-600' : rebalanceResult.orderCount === 0 ? 'bg-stone-200 dark:bg-stone-800 text-stone-400 border-transparent cursor-not-allowed' : 'bg-white hover:bg-stone-100 dark:bg-stone-900 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-200 border-stone-200 dark:border-stone-700 active:scale-95'}`}>
-                                {copiedOrders ? <><Icons.CheckCircle /> 已複製清單</> : <><Icons.Copy /> 複製下單清單</>}
+                            <button onClick={handleCopyOrders} disabled={rebalanceResult.orderCount === 0} className={`flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs md:text-sm font-bold btn-tactile shadow-sm border ${copiedOrders ? 'bg-sage-600 text-white border-sage-600' : rebalanceResult.orderCount === 0 ? 'bg-stone-200 dark:bg-stone-800 text-stone-400 border-transparent cursor-not-allowed' : 'bg-white hover:bg-stone-100 dark:bg-stone-900 dark:hover:bg-stone-800 text-stone-800 dark:text-stone-200 border-stone-200 dark:border-stone-700'}`}>
+                                {copiedOrders ? <><Icons.CheckCircle /> 已複製指令</> : <><Icons.Copy /> 複製落盤清單</>}
                             </button>
                             <input type="file" accept="image/*" ref={fileInputRef} onChange={handleFileUpload} className="hidden" />
-                            <button onClick={() => fileInputRef.current && fileInputRef.current.click()} disabled={isOcrProcessing} className={`flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs md:text-sm font-bold smooth-transition shadow-sm border ${isOcrProcessing ? 'bg-sage-900/50 text-sage-200 border-sage-800 cursor-not-allowed' : 'bg-stone-800 hover:bg-stone-900 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-100 dark:text-stone-200 border-transparent dark:border-stone-700 active:scale-95'}`}>
+                            <button onClick={() => fileInputRef.current && fileInputRef.current.click()} disabled={isOcrProcessing} className={`flex-1 md:flex-none flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs md:text-sm font-bold btn-tactile shadow-sm border ${isOcrProcessing ? 'bg-sage-900/50 text-sage-200 border-sage-800 cursor-not-allowed' : 'bg-stone-800 hover:bg-stone-900 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-100 dark:text-stone-200 border-transparent dark:border-stone-700'}`}>
                                 <Icons.Upload />{isOcrProcessing ? ocrProgress : '上傳 IB 截圖自動填寫'}
                             </button>
                         </div>
                     </div>
 
-                    {/* 精簡輸入與即時摘要卡（首屏即見表格） */}
+                    {/* 精簡輸入與即時摘要卡 */}
                     <Card className="p-4 md:p-5 space-y-4">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
                             <div>
                                 <label className="text-[10px] md:text-xs text-amber-800 dark:text-amber-500 font-bold uppercase tracking-widest mb-1 block">1. 總現金池 (USD｜新入金 ＋ 累積股息)</label>
                                 <div className="flex items-center bg-amber-50/40 dark:bg-[#121212] border border-amber-200/80 dark:border-amber-700/50 rounded-xl px-4 py-2.5 focus-within:border-amber-500 shadow-sm">
                                     <span className="text-stone-400 mr-2 font-medium">$</span>
-                                    <input type="number" value={rawNewMoney} onChange={(e) => setRawNewMoney(e.target.value === '' ? '' : Number(e.target.value))} placeholder="0" className="w-full bg-transparent outline-none text-2xl font-black text-amber-900 dark:text-amber-400" />
+                                    <input type="number" inputMode="decimal" value={rawNewMoney} onChange={(e) => setRawNewMoney(e.target.value === '' ? '' : Number(e.target.value))} placeholder="0" className="w-full bg-transparent outline-none text-2xl font-black text-amber-900 dark:text-amber-400" />
                                 </div>
                             </div>
                             <div className="flex items-center justify-between md:justify-end gap-4 md:gap-6 bg-sky-50/40 dark:bg-sky-900/20 border border-sky-200/40 dark:border-sky-800/30 rounded-xl px-4 py-3">
                                 <div>
-                                    <div className="text-[10px] text-stone-500 font-bold uppercase tracking-wider">實際可買入</div>
-                                    <div className="text-2xl font-black text-stone-900 dark:text-stone-100 font-mono">
-                                        <span className="text-sm opacity-50 mr-0.5">$</span>{rebalanceResult.cashPool.toLocaleString()}
+                                    <div className="text-[10px] text-stone-500 font-bold uppercase tracking-wider">
+                                        {strategyMode === 'hybrid' ? '整股預計動用' : '實際可買入'}
                                     </div>
+                                    <div className="text-2xl font-black text-stone-900 dark:text-stone-100 font-mono num-tabular">
+                                        <span className="text-sm opacity-50 mr-0.5">$</span>{rebalanceResult.totalBuyAmount.toLocaleString()}
+                                    </div>
+                                    {strategyMode === 'hybrid' && rebalanceResult.leftoverCash > 0 && (
+                                        <div className="text-[10px] text-stone-500 font-mono">零頭 ${rebalanceResult.leftoverCash.toLocaleString()} 滾入下月</div>
+                                    )}
                                 </div>
                                 <div className="text-right text-[11px] space-y-0.5">
                                     <div className="text-stone-600 dark:text-stone-300 font-medium">
                                         下單 <strong className="text-sky-700 dark:text-sky-400">{rebalanceResult.orderCount} 筆</strong>
-                                        {rebalanceResult.skippedCount > 0 && <span className="ml-1 text-amber-600 dark:text-amber-400">(略過 {rebalanceResult.skippedCount})</span>}
+                                        {strategyMode === 'hybrid' && <span className="ml-1 text-[10px] text-sage-600 dark:text-sage-400 font-bold">整股</span>}
                                     </div>
                                     <div className="font-mono font-bold text-sage-600 dark:text-sage-400">
                                         佣金 ~${rebalanceResult.estCommission.toFixed(2)} ({rebalanceResult.estCommPct.toFixed(2)}%)
+                                    </div>
+                                    <div className="text-[10px] text-stone-400 font-mono">
+                                        可配資金 ${rebalanceResult.cashPool.toLocaleString()}
                                     </div>
                                 </div>
                             </div>
@@ -2086,71 +2302,268 @@
                                 onClick={() => setShowRuleSettings(!showRuleSettings)}
                                 className="w-full flex items-center justify-between text-[11px] text-stone-500 hover:text-stone-800 dark:hover:text-stone-200 transition-colors"
                             >
-                                <span className="flex flex-wrap items-center gap-2">
-                                    <span className="font-bold text-stone-600 dark:text-stone-400">再平衡規則</span>
-                                    <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 font-mono">防碎單 ${num(minOrderThreshold)}</span>
+                                <span className="flex flex-wrap items-center gap-1.5">
+                                    <span className="font-bold text-stone-600 dark:text-stone-400">策略規則</span>
+                                    <span className="px-2 py-0.5 rounded bg-sage-100/80 dark:bg-sage-900/40 text-sage-700 dark:text-sage-400 font-bold">
+                                        {strategyMode === 'hybrid' ? '兩層混合 1–2 隻' : '比例分散'}
+                                    </span>
                                     <span className="px-2 py-0.5 rounded bg-stone-100 dark:bg-stone-800 font-mono">緩衝 {num(bufferPct).toFixed(1)}%</span>
-                                    {num(rawNewMoney) > 0 && <span className="hidden sm:inline text-stone-400">· AutoFX ~${rebalanceResult.estAutoFxCost.toFixed(2)}</span>}
+                                    {skippedExDiv.length > 0 && (
+                                        <span className="px-2 py-0.5 rounded bg-amber-100/80 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 font-bold">
+                                            暫避 {skippedExDiv.length} 隻除息
+                                        </span>
+                                    )}
                                 </span>
-                                <span className={`flex items-center gap-1 font-bold text-sage-600 dark:text-sage-400 shrink-0 transition-transform ${showRuleSettings ? 'rotate-180' : ''}`}>
+                                <span className={`flex items-center gap-1 font-bold text-sage-600 dark:text-sage-400 shrink-0 transition-transform duration-300 ${showRuleSettings ? 'rotate-180' : ''}`}>
                                     <Icons.ChevronDown />
                                 </span>
                             </button>
 
                             <SmoothCollapse isOpen={showRuleSettings}>
-                                <div className="mt-3 pt-3 border-t border-stone-100 dark:border-stone-800/60 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
-                                    <div>
-                                        <label className="text-[10px] text-stone-500 font-bold uppercase tracking-wider mb-1 block">防碎單門檻 (USD)</label>
-                                        <div className="flex items-center bg-stone-100/80 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 rounded-lg px-2.5 py-1.5">
-                                            <span className="text-stone-400 text-xs mr-1">$</span>
-                                            <input type="number" min="0" step="50" value={minOrderThreshold} onChange={(e) => setMinOrderThreshold(e.target.value === '' ? '' : Number(e.target.value))} className="w-full bg-transparent outline-none font-bold text-stone-900 dark:text-stone-100 text-right" />
+                                <div className="mt-3 pt-3 border-t border-stone-100 dark:border-stone-800/60 space-y-3">
+                                    {/* 策略切換 */}
+                                    <div className="flex bg-stone-200/60 dark:bg-stone-900/70 p-1 rounded-xl">
+                                        <button
+                                            type="button"
+                                            onClick={() => setStrategyMode('hybrid')}
+                                            className={`flex-1 py-1.5 rounded-lg text-xs font-bold btn-tactile ${strategyMode === 'hybrid' ? 'bg-white dark:bg-[#181818] text-sage-600 dark:text-sage-400 shadow-sm' : 'text-stone-500'}`}
+                                        >
+                                            兩層混合：整股 1–2 隻缺口（推薦）
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setStrategyMode('proportional')}
+                                            className={`flex-1 py-1.5 rounded-lg text-xs font-bold btn-tactile ${strategyMode === 'proportional' ? 'bg-white dark:bg-[#181818] text-stone-900 dark:text-stone-100 shadow-sm' : 'text-stone-500'}`}
+                                        >
+                                            舊版：多隻比例分散
+                                        </button>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                                        <div>
+                                            <label className="text-[10px] text-stone-500 font-bold uppercase tracking-wider mb-1 block">單一買入上限 (USD)</label>
+                                            <div className="flex items-center bg-stone-100/80 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 rounded-lg px-2.5 py-1.5">
+                                                <span className="text-stone-400 text-xs mr-1">$</span>
+                                                <input type="number" min="0" step="500" value={singleOrderCap} onChange={(e) => setSingleOrderCap(e.target.value === '' ? '' : Number(e.target.value))} className="w-full bg-transparent outline-none font-bold text-stone-900 dark:text-stone-100 text-right" />
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] text-stone-500 font-bold uppercase tracking-wider mb-1 block">最低單筆門檻 (USD)</label>
+                                            <div className="flex items-center bg-stone-100/80 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 rounded-lg px-2.5 py-1.5">
+                                                <span className="text-stone-400 text-xs mr-1">$</span>
+                                                <input type="number" min="0" step="50" value={minOrderThreshold} onChange={(e) => setMinOrderThreshold(e.target.value === '' ? '' : Number(e.target.value))} className="w-full bg-transparent outline-none font-bold text-stone-900 dark:text-stone-100 text-right" />
+                                            </div>
+                                        </div>
+                                        <div>
+                                            <label className="text-[10px] text-stone-500 font-bold uppercase tracking-wider mb-1 flex justify-between">
+                                                <span>換匯／限價緩衝 (%)</span>
+                                                <span className="flex gap-1">
+                                                    <button type="button" onClick={() => setBufferPct(0.3)} className={`px-1.5 rounded text-[9px] font-bold ${num(bufferPct) === 0.3 ? 'bg-sage-600 text-white' : 'bg-stone-200 dark:bg-stone-700 text-stone-500'}`}>0.3% USD</button>
+                                                    <button type="button" onClick={() => setBufferPct(2.0)} className={`px-1.5 rounded text-[9px] font-bold ${num(bufferPct) === 2.0 ? 'bg-sage-600 text-white' : 'bg-stone-200 dark:bg-stone-700 text-stone-500'}`}>2% 港元</button>
+                                                </span>
+                                            </label>
+                                            <div className="flex items-center bg-stone-100/80 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 rounded-lg px-2.5 py-1.5">
+                                                <input type="number" min="0" max="5" step="0.1" value={bufferPct} onChange={(e) => setBufferPct(e.target.value === '' ? '' : Number(e.target.value))} className="w-full bg-transparent outline-none font-bold text-stone-900 dark:text-stone-100 text-right" />
+                                                <span className="text-stone-400 text-xs ml-1">%</span>
+                                            </div>
                                         </div>
                                     </div>
-                                    <div>
-                                        <label className="text-[10px] text-stone-500 font-bold uppercase tracking-wider mb-1 block">預留緩衝 (%)</label>
-                                        <div className="flex items-center bg-stone-100/80 dark:bg-stone-800/60 border border-stone-200 dark:border-stone-700 rounded-lg px-2.5 py-1.5">
-                                            <input type="number" min="0" max="5" step="0.1" value={bufferPct} onChange={(e) => setBufferPct(e.target.value === '' ? '' : Number(e.target.value))} className="w-full bg-transparent outline-none font-bold text-stone-900 dark:text-stone-100 text-right" />
-                                            <span className="text-stone-400 text-xs ml-1">%</span>
-                                        </div>
-                                    </div>
-                                    <div className="flex items-center justify-between sm:justify-end gap-1.5 pb-1">
-                                        <span className="text-[10px] text-stone-400 mr-1">快捷:</span>
-                                        {[0, 300, 350].map(preset => (
-                                            <button key={preset} type="button" onClick={() => setMinOrderThreshold(preset)} className={`px-2.5 py-1 rounded-md text-xs font-bold btn-tactile ${num(minOrderThreshold) === preset ? 'bg-sage-600 text-white shadow-sm' : 'bg-stone-200/70 dark:bg-stone-800 text-stone-600 dark:text-stone-400'}`}>
-                                                {preset === 0 ? '不限' : `$${preset}`}
-                                            </button>
-                                        ))}
+
+                                    {/* 12 月除息標的暫避開關（隨時可手動勾選） */}
+                                    <div className="pt-2 border-t border-stone-100 dark:border-stone-800/60 flex flex-wrap items-center gap-1.5">
+                                        <span className="text-[10px] text-stone-500 font-bold mr-1">暫避除息買入:</span>
+                                        {tickers.map(t => {
+                                            const active = skippedExDiv.includes(t.symbol);
+                                            return (
+                                                <button
+                                                    key={t.symbol}
+                                                    type="button"
+                                                    onClick={() => toggleSkipSymbol(t.symbol)}
+                                                    className={`px-2 py-1 rounded-md text-[10px] font-bold btn-tactile border ${
+                                                        active
+                                                            ? 'bg-amber-600 text-white border-amber-600'
+                                                            : 'bg-stone-100 dark:bg-stone-800 text-stone-500 border-stone-200 dark:border-stone-700'
+                                                    }`}
+                                                >
+                                                    {active ? `已避 ${t.symbol}` : t.symbol}
+                                                </button>
+                                            );
+                                        })}
                                     </div>
                                 </div>
                             </SmoothCollapse>
                         </div>
                     </Card>
 
-                    {/* 僅於觸發異常條件時顯示精簡提示橫幅 */}
-                    {rebalanceResult.isPoolBelowThreshold && (
-                        <div className="bg-amber-50/80 dark:bg-amber-900/20 border border-amber-200/80 dark:border-amber-800/50 rounded-xl px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
-                            <strong>⚠️ 現金池低於門檻：</strong>已自動全數集中至缺口最大單一標的（亦可留待下月合併投入）。
-                        </div>
-                    )}
-                    {rebalanceResult.isLargeFx && (
-                        <div className="bg-sage-50/80 dark:bg-sage-900/20 border border-sage-200/80 dark:border-sage-800/50 rounded-xl px-4 py-2.5 text-xs text-sage-800 dark:text-sage-300">
-                            <strong>💱 大額換匯提示：</strong>金額約 HK${Math.round(num(rawNewMoney) * 7.8).toLocaleString()}，AutoFX 預估點差 ~${rebalanceResult.estAutoFxCost.toFixed(2)}，若全為新轉港元可考慮手動換匯 ($2 封頂)。
-                        </div>
-                    )}
-                    {Math.abs(rebalanceResult.totalTargetPct - 100) > 0.01 && (
-                        <div className="bg-rose-50/80 dark:bg-rose-900/20 border border-rose-200/80 dark:border-rose-800/50 rounded-xl px-4 py-2.5 text-xs text-rose-600 dark:text-rose-400 font-bold">
-                            ⚠️ 目標比例合計 {rebalanceResult.totalTargetPct.toFixed(2)}% ≠ 100%
+                    {/* 12 月除息 30% 稅損即時日曆警示（12/10–12/26 自動亮燈） */}
+                    {(isDecExDivWindow || skippedExDiv.length > 0) && (
+                        <div className={`rounded-xl px-4 py-3 text-xs border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                            rebalanceResult.exDivSelectedOrders.length > 0 && isDecExDivWindow
+                                ? 'bg-rose-50/80 dark:bg-rose-900/20 border-rose-300/80 dark:border-rose-800/60 text-rose-800 dark:text-rose-300'
+                                : 'bg-amber-50/80 dark:bg-amber-900/20 border-amber-200/80 dark:border-amber-800/50 text-amber-800 dark:text-amber-300'
+                        }`}>
+                            <div>
+                                <strong>⚠️ 12 月除息 30% 稅損防呆：</strong>
+                                Alpha Architect 系列（尤其 <strong>IMOM</strong> 年息 ~2.9%）常於 12/20–12/24 除息；除息前買入會白蝕 ~0.87% 本金預扣稅。
+                                {rebalanceResult.exDivSelectedOrders.length > 0 && isDecExDivWindow && (
+                                    <span className="font-bold ml-1">（目前建議買入含 {rebalanceResult.exDivSelectedOrders.map(r => r.symbol).join('、')}！）</span>
+                                )}
+                            </div>
+                            <button
+                                type="button"
+                                onClick={toggleSkipAllAlphaArchitect}
+                                className={`shrink-0 px-3 py-1.5 rounded-lg text-[11px] font-bold btn-tactile border ${
+                                    aaAllSkipped
+                                        ? 'bg-stone-800 dark:bg-stone-700 text-white border-transparent'
+                                        : 'bg-amber-600 hover:bg-amber-700 text-white border-transparent'
+                                }`}
+                            >
+                                {aaAllSkipped ? '恢復全部 6 隻' : '一鍵暫避 4 隻除息股'}
+                            </button>
                         </div>
                     )}
 
-                    {/* 主再平衡表：緊湊三欄設計，第二欄為「本月應買入」（放大高亮），第三欄為「目前市值」 */}
+                    {/* 大額換匯提醒（對齊 HK$52,000 / $6,667 USD 交叉線） */}
+                    {rebalanceResult.isLargeFx && (
+                        <div className="bg-sage-50/80 dark:bg-sage-900/20 border border-sage-200/80 dark:border-sage-800/50 rounded-xl px-4 py-2.5 text-xs text-sage-800 dark:text-sage-300">
+                            <strong>💱 大額換匯提示：</strong>金額約 HK${Math.round(num(rawNewMoney) * 7.8).toLocaleString()}（超過 HK$52,000 門檻），AutoFX 0.03% 預估約 ${rebalanceResult.estAutoFxCost.toFixed(2)}；若全為新轉港元，改手動換匯（$2 封頂）更省。
+                        </div>
+                    )}
+
+                    {/* 第一層：今日整股落盤執行卡（只列本月要買的 1–2 隻，直接填即時 Ask 即得股數與限價） */}
+                    {strategyMode === 'hybrid' && rebalanceResult.buyOrders.length > 0 && (
+                        <Card className="p-4 md:p-5 bg-sky-50/30 dark:bg-sky-900/10 border-sky-200/60 dark:border-sky-800/40 space-y-3">
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-sky-900 dark:text-sky-300 tracking-wider uppercase">
+                                    第一層｜本月整股落盤指令 ({rebalanceResult.orderCount} 筆)
+                                </span>
+                                <span className="text-[10px] text-stone-500">填即時賣價 Ask 即算整股與限價</span>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                {rebalanceResult.buyOrders.map(row => (
+                                    <div key={row.symbol} className="bg-white/90 dark:bg-[#141414] border border-sky-200/70 dark:border-sky-800/50 rounded-xl p-3.5 flex items-center justify-between gap-3 smooth-spring">
+                                        <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5">
+                                                <span className="text-base font-black text-stone-900 dark:text-stone-100">{row.symbol}</span>
+                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-400">
+                                                    #{row.rank || 1} 缺口
+                                                </span>
+                                            </div>
+                                            <div className="flex items-center gap-1.5 mt-2">
+                                                <span className="text-[10px] text-stone-500">Ask $</span>
+                                                <input
+                                                    type="number"
+                                                    inputMode="decimal"
+                                                    step="0.01"
+                                                    value={etfPrices[row.symbol] ?? ''}
+                                                    onChange={(e) => handlePriceChange(row.symbol, e.target.value)}
+                                                    className="w-[74px] bg-stone-100 dark:bg-stone-800 border border-stone-200 dark:border-stone-700 rounded-md px-2 py-0.5 text-right font-mono font-bold text-xs text-stone-900 dark:text-stone-100 outline-none focus:border-sky-500"
+                                                />
+                                            </div>
+                                        </div>
+
+                                        <div className="text-right shrink-0">
+                                            <div key={`${row.symbol}_${row.buyShares}`} className="animate-pop text-2xl font-black font-mono num-tabular text-sky-700 dark:text-sky-400 leading-none">
+                                                {row.buyShares} <span className="text-xs font-sans font-bold">股</span>
+                                            </div>
+                                            <div className="text-[11px] font-mono text-stone-600 dark:text-stone-300 font-bold mt-1">
+                                                限價 ${row.limitPrice.toFixed(2)}
+                                            </div>
+                                            <div className="text-[10px] font-mono text-stone-400">
+                                                約 ${row.buyAmount.toLocaleString()}
+                                            </div>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+
+                            <div className="text-[10px] text-stone-500 flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <span>🕒 黃金窗口：美東 10:05–11:30（香港冬令 23:05–00:30／夏令 22:05–23:30）</span>
+                                <span className="font-mono">可成交限價 = Ask + $0.05</span>
+                            </div>
+                        </Card>
+                    )}
+
+                    {/* 第二層：5/25 宏觀軸線健康監察（價值/動能 60/40 ＋ 美國/國際 55/45） */}
+                    <div className="grid grid-cols-2 gap-2.5 md:gap-4 stagger-grid">
+                        <div className={`rounded-xl p-3 md:p-4 border smooth-spring ${
+                            rebalanceResult.macroAxes.valueBreach
+                                ? 'bg-rose-50/70 dark:bg-rose-900/20 border-rose-300 dark:border-rose-800/60'
+                                : 'bg-white/70 dark:bg-[#181818]/90 border-stone-200/80 dark:border-stone-800/80'
+                        }`}>
+                            <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] font-bold text-stone-500">價值 / 動能 (60/40)</span>
+                                <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
+                                    rebalanceResult.macroAxes.valueBreach
+                                        ? 'bg-rose-600 text-white'
+                                        : 'bg-sage-100 dark:bg-sage-900/40 text-sage-700 dark:text-sage-400'
+                                }`}>
+                                    {rebalanceResult.macroAxes.valueBreach ? '破 ±5%' : '正常'}
+                                </span>
+                            </div>
+                            <div className="text-base md:text-lg font-black font-mono num-tabular text-stone-900 dark:text-stone-100 mt-1">
+                                {rebalanceResult.macroAxes.valuePostPct.toFixed(1)}% <span className="text-xs text-stone-400 font-normal">/ {rebalanceResult.macroAxes.momentumPostPct.toFixed(1)}%</span>
+                            </div>
+                            <div className="text-[10px] text-stone-400 mt-0.5">安全區：價值 55%–65%</div>
+                        </div>
+
+                        <div className={`rounded-xl p-3 md:p-4 border smooth-spring ${
+                            rebalanceResult.macroAxes.usBreach
+                                ? 'bg-rose-50/70 dark:bg-rose-900/20 border-rose-300 dark:border-rose-800/60'
+                                : 'bg-white/70 dark:bg-[#181818]/90 border-stone-200/80 dark:border-stone-800/80'
+                        }`}>
+                            <div className="flex items-center justify-between gap-1">
+                                <span className="text-[10px] font-bold text-stone-500">美國 / 國際 (55/45)</span>
+                                <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full ${
+                                    rebalanceResult.macroAxes.usBreach
+                                        ? 'bg-rose-600 text-white'
+                                        : 'bg-sage-100 dark:bg-sage-900/40 text-sage-700 dark:text-sage-400'
+                                }`}>
+                                    {rebalanceResult.macroAxes.usBreach ? '破 ±5%' : '正常'}
+                                </span>
+                            </div>
+                            <div className="text-base md:text-lg font-black font-mono num-tabular text-stone-900 dark:text-stone-100 mt-1">
+                                {rebalanceResult.macroAxes.usPostPct.toFixed(1)}% <span className="text-xs text-stone-400 font-normal">/ {rebalanceResult.macroAxes.intlPostPct.toFixed(1)}%</span>
+                            </div>
+                            <div className="text-[10px] text-stone-400 mt-0.5">安全區：美國 50%–60%</div>
+                        </div>
+                    </div>
+
+                    {/* 若買入後仍觸發第二層 5/25 紅線：顯示精準賣高買低建議 + GFV 警告 */}
+                    {rebalanceResult.hasAny525Breach && (
+                        <div className="bg-rose-50/90 dark:bg-rose-900/20 border border-rose-300 dark:border-rose-800/60 rounded-xl p-4 space-y-2 text-xs text-rose-900 dark:text-rose-200">
+                            <div className="font-bold flex items-center gap-1.5">
+                                <span>🚨 第二層觸發：5/25 閾值破線（建議季度賣高買低）</span>
+                            </div>
+                            {rebalanceResult.sellCandidates.length > 0 && (
+                                <div className="space-y-1 font-mono text-[11px]">
+                                    {rebalanceResult.sellCandidates.map(r => (
+                                        <div key={r.symbol}>
+                                            • <strong>{r.symbol}</strong> 達 {r.postPct.toFixed(1)}%（上限 {r.highPct.toFixed(1)}%）→ 建議賣出約 <strong>{r.sellToTargetShares} 股</strong>（~${r.sellToTargetAmt.toLocaleString()}）拉回 {r.targetPct}%
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                            {rebalanceResult.breachedSingleRows.filter(r => r.breachPost === 'low').length > 0 && (
+                                <div className="text-[11px]">
+                                    • 嚴重落後標的：{rebalanceResult.breachedSingleRows.filter(r => r.breachPost === 'low').map(r => `${r.symbol} (${r.postPct.toFixed(1)}% < ${r.lowPct.toFixed(1)}%)`).join('、')}
+                                </div>
+                            )}
+                            <p className="text-[10px] opacity-80 pt-1">
+                                註：現金帳戶賣出所得雖可即時買入落後 ETF，但新買入股份在 T+1 結算完成前切勿同日反手賣出，以免觸發誠信違規 (GFV)。
+                            </p>
+                        </div>
+                    )}
+
+                    {/* 主再平衡表：第二欄「本月應買入（放大）」、第三欄「目前市值」、右滑見 5/25 安全區 */}
                     <Card className="p-0 overflow-hidden">
                         <div className="overflow-x-auto custom-scrollbar">
                             <table className="w-full text-left text-sm whitespace-nowrap">
                                 <thead className="text-[11px] md:text-xs font-semibold tracking-wider text-stone-500 bg-stone-100 dark:bg-stone-900 border-b border-stone-200 dark:border-stone-800">
                                     <tr>
-                                        <th className="py-3 pl-3 pr-2 sm:px-4 sticky left-0 z-10 bg-stone-100 dark:bg-stone-900 border-r border-stone-200/70 dark:border-stone-800 w-[72px] sm:w-auto">代號</th>
-                                        <th className="py-3 px-2.5 sm:px-4 text-right bg-sky-50/70 dark:bg-sky-900/25 text-sky-900 dark:text-sky-400 font-bold w-[104px] sm:w-auto">
+                                        <th className="py-3 pl-3 pr-2 sm:px-4 sticky left-0 z-10 bg-stone-100 dark:bg-stone-900 border-r border-stone-200/70 dark:border-stone-800 w-[74px] sm:w-auto">代號</th>
+                                        <th className="py-3 px-2.5 sm:px-4 text-right bg-sky-50/70 dark:bg-sky-900/25 text-sky-900 dark:text-sky-400 font-bold w-[108px] sm:w-auto">
                                             <span className="sm:hidden">本月應買入</span>
                                             <span className="hidden sm:inline">本月應買入(USD)</span>
                                         </th>
@@ -2160,33 +2573,46 @@
                                         </th>
                                         <th className="py-3 px-3 sm:px-4 text-right">目標比例</th>
                                         <th className="py-3 px-3 sm:px-4 text-right">現佔比</th>
-                                        <th className="py-3 px-3 sm:px-4 text-right">目標總值</th>
                                         <th className="py-3 px-3 sm:px-4 text-right">買入後佔比</th>
+                                        <th className="py-3 px-3 sm:px-4 text-right">5/25 安全區</th>
+                                        <th className="py-3 px-3 sm:px-4 text-right">資金缺口</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-stone-100 dark:divide-stone-800/60 font-mono num-tabular">
                                     {rebalanceResult.finalRows.map((row, idx) => {
                                         const cleanDiff = Math.abs(row.postDiffPct) < 0.005 ? 0 : row.postDiffPct;
                                         return (
-                                        <tr key={row.symbol} className={`group row-smooth hover:bg-stone-50 dark:hover:bg-stone-800/40 ${row.status === 'skipped' ? 'opacity-70' : ''}`}>
+                                        <tr key={row.symbol} className={`group row-smooth hover:bg-stone-50 dark:hover:bg-stone-800/40 ${row.status === 'exdiv_skip' ? 'opacity-60' : ''}`}>
                                             <td className="py-2.5 pl-3 pr-2 sm:px-4 font-bold font-sans sticky left-0 z-10 bg-white dark:bg-[#181818] group-hover:bg-stone-50 dark:group-hover:bg-stone-800/90 border-r border-stone-200/60 dark:border-stone-800/80 transition-colors">
-                                                <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2">
+                                                <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-1.5">
                                                     <span className="text-sm sm:text-base tracking-tight">{row.symbol}</span>
-                                                    {row.status === 'skipped' && (
-                                                        <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-amber-100/80 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 w-fit">
-                                                            略過${row.rawBuy}
+                                                    {row.breachPost !== 'ok' && (
+                                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-600 text-white w-fit">
+                                                            {row.breachPost === 'high' ? '破上限' : '破下限'}
                                                         </span>
                                                     )}
-                                                    {row.status === 'overweight' && rebalanceResult.cashPool > 0 && (
-                                                        <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-stone-200/70 dark:bg-stone-800 text-stone-500 w-fit">
-                                                            超配
+                                                    {row.breachPost === 'ok' && row.status === 'exdiv_skip' && (
+                                                        <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-amber-100/80 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400 w-fit">
+                                                            避除息
+                                                        </span>
+                                                    )}
+                                                    {row.breachPost === 'ok' && row.rank > 0 && (
+                                                        <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-sky-100/80 dark:bg-sky-900/40 text-sky-700 dark:text-sky-400 w-fit">
+                                                            #{row.rank}
                                                         </span>
                                                     )}
                                                 </div>
                                             </td>
-                                            <td className="py-2.5 px-2.5 sm:px-4 text-right bg-sky-50/50 dark:bg-sky-900/20 font-black">
+                                            <td className="py-2 px-2.5 sm:px-4 text-right bg-sky-50/50 dark:bg-sky-900/20 font-black">
                                                 {row.buyAmount > 0 ? (
-                                                    <span key={row.buyAmount} className="inline-block animate-pop text-sky-700 dark:text-sky-400 text-lg sm:text-xl leading-none">${row.buyAmount.toLocaleString()}</span>
+                                                    <div key={`${row.buyAmount}_${row.buyShares}`} className="animate-pop flex flex-col items-end">
+                                                        <span className="text-sky-700 dark:text-sky-400 text-lg sm:text-xl leading-tight">${row.buyAmount.toLocaleString()}</span>
+                                                        {strategyMode === 'hybrid' && row.buyShares > 0 && (
+                                                            <span className="text-[10px] font-sans font-bold text-sage-600 dark:text-sage-400 leading-none mt-0.5">
+                                                                {row.buyShares} 股
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 ) : (
                                                     <span className="text-stone-400 dark:text-stone-600 text-base sm:text-lg leading-none">$0</span>
                                                 )}
@@ -2194,14 +2620,19 @@
                                             <td className="py-2 px-1.5 sm:px-3 bg-amber-50/40 dark:bg-amber-900/20">
                                                 <input type="number" inputMode="decimal" value={tickers[idx].currentVal} onChange={(e) => handleTickerValChange(idx, e.target.value)} className="w-[88px] sm:w-[108px] float-right bg-white dark:bg-[#121212] border border-amber-200/80 dark:border-amber-700/50 focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 outline-none rounded-lg py-1 px-2 text-right font-bold text-amber-900 dark:text-amber-400 smooth-spring" />
                                             </td>
-                                            <td className="py-2.5 px-3 sm:px-4 text-right text-xs sm:text-sm">{num(row.targetPct).toFixed(2)}%</td>
+                                            <td className="py-2.5 px-3 sm:px-4 text-right text-xs sm:text-sm">{row.targetPct.toFixed(1)}%</td>
                                             <td className="py-2.5 px-3 sm:px-4 text-right text-stone-500 text-xs sm:text-sm">{row.currentPct.toFixed(2)}%</td>
-                                            <td className="py-2.5 px-3 sm:px-4 text-right text-xs sm:text-sm">{row.targetValue.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
                                             <td className="py-2.5 px-3 sm:px-4 text-right text-xs sm:text-sm">
-                                                <span>{row.postPct.toFixed(2)}%</span>
-                                                <span className={`ml-1 text-[10px] ${Math.abs(cleanDiff) <= 0.5 ? 'text-sage-600 dark:text-sage-400' : 'text-amber-600 dark:text-amber-400'}`}>
-                                                    ({cleanDiff > 0 ? '+' : ''}{cleanDiff.toFixed(2)}%)
+                                                <span className={row.breachPost !== 'ok' ? 'text-rose-500 font-bold' : ''}>{row.postPct.toFixed(2)}%</span>
+                                                <span className={`ml-1 text-[10px] ${row.breachPost !== 'ok' ? 'text-rose-500 font-bold' : (Math.abs(cleanDiff) <= 2.5 ? 'text-sage-600 dark:text-sage-400' : 'text-amber-600 dark:text-amber-400')}`}>
+                                                    ({cleanDiff > 0 ? '+' : ''}{cleanDiff.toFixed(1)}%)
                                                 </span>
+                                            </td>
+                                            <td className="py-2.5 px-3 sm:px-4 text-right text-[11px] text-stone-500">
+                                                {row.lowPct.toFixed(1)}–{row.highPct.toFixed(1)}%
+                                            </td>
+                                            <td className={`py-2.5 px-3 sm:px-4 text-right text-xs font-bold ${row.gap > 0 ? 'text-sage-600 dark:text-sage-400' : 'text-clay-600 dark:text-clay-400'}`}>
+                                                {row.gap > 0 ? '+' : ''}${Math.round(row.gap).toLocaleString()}
                                             </td>
                                         </tr>
                                         );
@@ -2218,10 +2649,11 @@
                                             <span className="sm:hidden">${Math.round(rebalanceResult.totalCurrent).toLocaleString()}</span>
                                             <span className="hidden sm:inline">${rebalanceResult.totalCurrent.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span>
                                         </td>
-                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-600 dark:text-stone-300">{rebalanceResult.totalTargetPct.toFixed(2)}%</td>
-                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-500">{rebalanceResult.totalCurrent > 0 ? '100.00%' : '0.00%'}</td>
-                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-700 dark:text-stone-200">${rebalanceResult.targetTotal.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
-                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-500">{rebalanceResult.targetTotal > 0 ? '100.00%' : '0.00%'}</td>
+                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-600 dark:text-stone-300">{rebalanceResult.totalTargetPct.toFixed(1)}%</td>
+                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-500">{rebalanceResult.totalCurrent > 0 ? '100.0%' : '0.0%'}</td>
+                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-500">{rebalanceResult.postTotal > 0 ? '100.0%' : '0.0%'}</td>
+                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-400">5/25 規則</td>
+                                        <td className="py-3 px-3 sm:px-4 text-right text-stone-700 dark:text-stone-200">+${rebalanceResult.cashPool.toLocaleString()}</td>
                                     </tr>
                                 </tfoot>
                             </table>
